@@ -152,31 +152,69 @@
   })();
 
   // ================= الاتصال بالسحابة + الحفظ للعمل بدون إنترنت =================
+  // التخزين على الموبايل: IndexedDB (مساحة كبيرة تكفي كل البيانات)، والقديم في localStorage بينقل لوحده
   const CACHE_PREFIX = "c1:";
-  function cacheGet(k) {
-    try { const v = localStorage.getItem(CACHE_PREFIX + k); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  const IDB_NAME = "drsalama-cache", IDB_STORE = "kv";
+  let idbP = null;
+  function idb() {
+    if (idbP) return idbP;
+    idbP = new Promise((res) => {
+      try {
+        const r = indexedDB.open(IDB_NAME, 1);
+        r.onupgradeneeded = () => r.result.createObjectStore(IDB_STORE);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => res(null);
+        r.onblocked = () => res(null);
+      } catch (e) { res(null); }
+    });
+    return idbP;
   }
-  function cachePut(k, v) {
-    const rec = JSON.stringify({ t: Date.now(), v });
-    if (rec.length > 1500000) return; // الكشوفات الضخمة جداً ما نحفظهاش
-    try { localStorage.setItem(CACHE_PREFIX + k, rec); }
-    catch (e) { cachePrune(); try { localStorage.setItem(CACHE_PREFIX + k, rec); } catch (e2) { /* تجاهل */ } }
-  }
-  function cachePrune() {
-    try {
-      const items = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith(CACHE_PREFIX)) {
-          let t = 0; try { t = JSON.parse(localStorage.getItem(k)).t; } catch (e) { /* */ }
-          items.push([k, t]);
-        }
-      }
-      items.sort((a, b) => a[1] - b[1]).slice(0, Math.ceil(items.length / 2)).forEach(([k]) => localStorage.removeItem(k));
+  const memCache = new Map();          // آخر حاجات اتقرت (عشان السرعة)
+  function memPut(k, rec) { memCache.delete(k); memCache.set(k, rec); if (memCache.size > 120) memCache.delete(memCache.keys().next().value); }
+  async function cacheGet(k) {
+    if (memCache.has(k)) return memCache.get(k);
+    const db = await idb();
+    if (db) {
+      const rec = await new Promise((res) => {
+        try { const q = db.transaction(IDB_STORE, "readonly").objectStore(IDB_STORE).get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }
+        catch (e) { res(null); }
+      });
+      if (rec) { memPut(k, rec); return rec; }
+    }
+    try {                                // نسخة قديمة في localStorage: ننقلها
+      const v = localStorage.getItem(CACHE_PREFIX + k);
+      if (v) { const rec = JSON.parse(v); cachePut(k, rec.v, rec.t); localStorage.removeItem(CACHE_PREFIX + k); return rec; }
     } catch (e) { /* */ }
+    return null;
   }
-  function cacheClear() {
+  function cachePut(k, v, t) {
+    const rec = { t: t || Date.now(), v };
+    memPut(k, rec);
+    idb().then((db) => {
+      if (!db) { try { localStorage.setItem(CACHE_PREFIX + k, JSON.stringify(rec)); } catch (e) { /* */ } return; }
+      try { db.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE).put(rec, k); } catch (e) { /* */ }
+    });
+  }
+  // كتابة كتير مرة واحدة (أسرع وأخف على الموبايل)
+  async function cachePutMany(pairs) {
+    const t = Date.now();
+    pairs.forEach(([k, v]) => { if (memCache.has(k)) memPut(k, { t, v }); });
+    const db = await idb();
+    if (!db) return;
+    await new Promise((res) => {
+      try {
+        const tx = db.transaction(IDB_STORE, "readwrite"), st = tx.objectStore(IDB_STORE);
+        pairs.forEach(([k, v]) => st.put({ t, v }, k));
+        tx.oncomplete = () => res(); tx.onerror = () => res(); tx.onabort = () => res();
+      } catch (e) { res(); }
+    });
+  }
+  async function cacheClear() {
+    memCache.clear();
     try { Object.keys(localStorage).filter((k) => k.startsWith(CACHE_PREFIX)).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* */ }
+    const db = await idb();
+    if (db) await new Promise((res) => { try { const tx = db.transaction(IDB_STORE, "readwrite"); tx.objectStore(IDB_STORE).clear(); tx.oncomplete = () => res(); tx.onerror = () => res(); } catch (e) { res(); } });
+    try { localStorage.removeItem("off-at"); localStorage.removeItem("off-info"); } catch (e) { /* */ }
   }
 
   class AppError extends Error {
@@ -217,13 +255,14 @@
   async function call(fn, args = {}, opts = {}) {
     const key = fn + ":" + JSON.stringify(args);
     if (opts.swr && !state.force) {
-      const c = cacheGet(key);
+      const c = await cacheGet(key);
       if (c) {
         if (Date.now() - c.t > SWR_FRESH_MS) refreshInBackground(fn, args, key, c);
         return { data: c.v, stale: false, cached: true, at: c.t };
       }
     }
     try {
+      if (!navigator.onLine) throw new Error("offline");     // من غير نت: على طول للمحفوظ
       const { data, error } = await sb.rpc(fn, args);
       if (error) {
         if (isNetErr(error)) throw error;
@@ -237,9 +276,14 @@
       return { data, stale: false };
     } catch (err) {
       if (err instanceof AppError) throw err;
-      const c = cacheGet(key);
+      const c = await cacheGet(key);
       setOffline(true);
       if (c) return { data: c.v, stale: true, at: c.t };
+      // البحث من غير نت: من الفهرس المحفوظ
+      if (fn === "search_parties" || fn === "search_items") {
+        const idx = await cacheGet("offline_index:{}");
+        if (idx && idx.v) return { data: localSearch(fn, idx.v, args.p_q || "", args.p_limit || 40), stale: true, at: idx.t };
+      }
       throw new AppError("مفيش إنترنت والبيانات دي مش محفوظة على الموبايل قبل كده", "offline");
     }
   }
@@ -253,9 +297,169 @@
     const bar = document.getElementById("offline-bar");
     if (!bar) return;
     bar.hidden = !state.offlineSince;
-    bar.textContent = "بدون إنترنت — بتشوف آخر بيانات اتحفظت على الموبايل";
+    const info = offInfo(), at = info.full || info.lists;
+    bar.textContent = "بدون إنترنت — بتشوف البيانات المحفوظة" + (at ? " (آخر تحديث " + ago(at) + ")" : "");
   }
-  window.addEventListener("online", () => { setOffline(false); route(); });
+  window.addEventListener("online", () => { setOffline(false); route(); setTimeout(() => maybeOfflinePack(), 3000); });
+
+  // ================= تجهيز البيانات للأوفلاين =================
+  // وإحنا أونلاين: بنحفظ كل القوائم والتقارير + كشف حساب وتحليل كل عميل/مورد + كارت وتحليل كل صنف
+  // عشان لما النت يقطع يبقى كل حاجة متاحة بآخر بيانات قبل ما يقطع
+  const OFF_LISTS_MS = 45 * 60 * 1000, OFF_FULL_MS = 12 * 3600 * 1000;
+  const off = { running: false, phase: "", done: 0, total: 0 };
+  function offInfo() { try { return JSON.parse(localStorage.getItem("off-info") || "{}"); } catch (e) { return {}; } }
+  function offSave(o) { try { localStorage.setItem("off-info", JSON.stringify(o)); } catch (e) { /* */ } }
+  function normAr(t) {
+    return String(t || "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ـ/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+  function localSearch(fn, idx, q, limit) {
+    const words = normAr(q).split(" ").filter(Boolean);
+    if (fn === "search_parties") {
+      return (idx.parties || []).filter((p) => {
+        const h = normAr([p.name, p.phone, p.customer_code, p.supplier_code].join(" "));
+        return words.every((w) => h.includes(w));
+      }).slice(0, limit);
+    }
+    return (idx.items || []).filter((i) => {
+      const h = normAr([i.name, i.code, i.barcode, i.group, i.subgroup].join(" "));
+      return words.every((w) => h.includes(w));
+    }).slice(0, limit);
+  }
+  function offlineLists() {
+    const today = cairoToday(), L = [["app_sync_status", {}], ["alerts_list", {}],
+      ["search_parties", { p_q: "", p_limit: 120 }], ["search_items", { p_q: "", p_limit: 150 }]];
+    if (!isBoss()) return L;
+    const wk = lastThursday(today), ym = today.slice(0, 7);
+    const pm = addDays(ym + "-01", -1).slice(0, 7);
+    [today, addDays(today, -1), addDays(today, -2), addDays(today, -7)].forEach((d) => L.push(["daily_report", { p_date: d }]));
+    L.push(["weekly_report", { p_end: wk }], ["weekly_report", { p_end: addDays(wk, -7) }],
+      ["monthly_report", { p_month: ym + "-01" }], ["monthly_report", { p_month: pm + "-01" }]);
+    ["customers", "suppliers", "stock"].forEach((k) => L.push(["top_balances", { p_kind: k, p_limit: 20 }]));
+    ["customers", "suppliers"].forEach((k) => L.push(["top_balances", { p_kind: k, p_limit: 150 }]));
+    ["top", "risk", "out", "dead"].forEach((k) => L.push(["items_list", { p_kind: k, p_limit: k === "out" ? 200 : 150 }]));
+    L.push(["items_list", { p_kind: "turnover", p_limit: 20 }], ["items_list", { p_kind: "turnover", p_limit: 300 }],
+      ["elite_customers", { p_limit: 300 }], ["recent_pushes", { p_limit: 12 }],
+      ["customer_analysis", { p_filter: "overdue", p_q: "", p_limit: 1 }], ["customer_analysis", { p_filter: "stopped", p_q: "", p_limit: 100 }],
+      ["stock_analysis", { p_status: "attention", p_q: "", p_limit: 1 }]);
+    ["attention", "out", "below_safety", "reorder", "over", "dead", "negative", "fast", "slow", "all"]
+      .forEach((f) => L.push(["stock_analysis", { p_status: f, p_q: "", p_limit: 300 }]));
+    ["overdue", "late", "stopped", "seasonal", "A", "B", "C", "all"]
+      .forEach((f) => L.push(["customer_analysis", { p_filter: f, p_q: "", p_limit: 300 }]));
+    return L;
+  }
+  async function rpcRaw(fn, args) {
+    const { data, error } = await sb.rpc(fn, args);
+    if (error) throw error;
+    return data;
+  }
+  async function offlinePack(full, manual) {
+    if (off.running || !navigator.onLine || !state.me) return;
+    off.running = true;
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* */ }
+    const info = offInfo();
+    delete info.err;
+    try {
+      const lists = offlineLists();
+      Object.assign(off, { phase: "lists", done: 0, total: lists.length });
+      renderOffStatus();
+      let i = 0, fails = 0;
+      const worker = async () => {
+        while (i < lists.length) {
+          const [fn, args] = lists[i++];
+          try { cachePut(fn + ":" + JSON.stringify(args), await rpcRaw(fn, args)); }
+          catch (e) { fails++; if (isNetErr(e)) throw e; }
+          off.done++; renderOffStatus();
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      info.lists = Date.now();
+      if (full) {
+        Object.assign(off, { phase: "index", done: 0, total: 0 }); renderOffStatus();
+        const idx = await rpcRaw("offline_index", {});
+        cachePut("offline_index:{}", idx);
+        info.np = (idx.parties || []).length; info.ni = (idx.items || []).length;
+        if (isBoss()) {
+          const kinds = [["parties", info.np], ["items", 0]];
+          const got = { parties: 0, items: 0 };
+          for (const [kind, total] of kinds) {
+            Object.assign(off, { phase: kind, done: 0, total });
+            renderOffStatus();
+            let offset = 0, size = 12;
+            for (;;) {
+              if (!navigator.onLine) throw new Error("offline");
+              let batch;
+              try { batch = await rpcRaw("offline_bundle", { p_kind: kind, p_offset: offset, p_limit: size }); }
+              catch (e) {
+                if (!isNetErr(e) && size > 3 && /timeout|57014/i.test((e.message || "") + e.code)) { size = Math.max(3, size >> 1); continue; }
+                throw e;
+              }
+              if (!batch || !batch.length) break;
+              const pairs = [];
+              batch.forEach((x) => {
+                if (kind === "parties") {
+                  if (x.d) pairs.push(["party_detail:" + JSON.stringify({ p_key: x.k }), x.d]);
+                  if (x.a) pairs.push(["party_analysis:" + JSON.stringify({ p_key: x.k }), x.a]);
+                } else {
+                  if (x.d) pairs.push(["item_card:" + JSON.stringify({ p_code: x.k, p_days: 365 }), x.d]);
+                  if (x.a) pairs.push(["item_analysis:" + JSON.stringify({ p_code: x.k }), x.a]);
+                }
+              });
+              await cachePutMany(pairs);
+              offset += batch.length; got[kind] = offset; off.done = offset;
+              renderOffStatus();
+              if (batch.length < size) break;
+            }
+          }
+          info.cp = got.parties; info.ci = got.items;
+        }
+        info.full = Date.now();
+      }
+      if (manual) toast(fails ? "اتجهزت البيانات (فيه " + fails + " قايمة ما اتحفظتش)" : "كل البيانات اتحفظت على الموبايل ✅");
+    } catch (e) {
+      info.err = isNetErr(e) ? "النت قطع قبل ما يخلص — هيكمل لوحده لما يرجع"
+        : /offline_(index|bundle)/.test(e.message || "") ? "محتاج تشغيل ملف 15 على سوبابيز الأول"
+        : (e.message || "حصل خطأ");
+      if (manual) toast(info.err);
+    } finally {
+      off.running = false;
+      offSave(info);
+      renderOffStatus();
+    }
+  }
+  function maybeOfflinePack() {
+    if (!state.me || !navigator.onLine || off.running) return;
+    const info = offInfo(), now = Date.now();
+    const full = !info.full || now - info.full > OFF_FULL_MS;
+    if (full || !info.lists || now - info.lists > OFF_LISTS_MS) offlinePack(full);
+  }
+  setInterval(maybeOfflinePack, 10 * 60 * 1000);
+  function renderOffStatus() {
+    const el = document.getElementById("offline");
+    if (!el) return;
+    const info = offInfo();
+    const PH = { lists: "بنحفظ القوايم والتقارير", index: "بنحفظ فهرس العملاء والأصناف", parties: "بنحفظ كشوف حساب العملاء والموردين", items: "بنحفظ كروت الأصناف" };
+    let body;
+    if (off.running) {
+      const pct = off.total ? Math.min(100, Math.round((off.done / off.total) * 100)) : null;
+      body = `<div class="row"><div class="grow"><div style="font-weight:700">${PH[off.phase] || "بنجهز البيانات"}…</div>
+          <div class="small muted num">${off.done}${off.total ? " / " + off.total : ""}</div></div></div>
+        <div class="off-prog"><i style="width:${pct == null ? 100 : pct}%"${pct == null ? ' class="ind"' : ""}></i></div>`;
+    } else {
+      const ok = !!info.full;
+      body = `<div class="row">
+          <div class="off-ic ${ok ? "ok" : ""}">${ok ? "✓" : "!"}</div>
+          <div class="grow"><div style="font-weight:700">${ok ? "البيانات جاهزة من غير إنترنت" : "البيانات لسه ما اتجهزتش للأوفلاين"}</div>
+            <div class="small muted">${info.full ? "آخر تجهيز كامل " + esc(ago(info.full)) : "أول ما تدوس «جهّز دلوقتي» أو يفضل التطبيق مفتوح شوية"}${info.lists && info.lists > (info.full || 0) + 60000 ? " • القوايم اتحدثت " + esc(ago(info.lists)) : ""}</div>
+            ${info.full ? `<div class="small muted num">محفوظ: ${info.cp != null ? `${info.cp} كشف حساب و ${info.ci} كارت صنف` : `${info.np || 0} عميل/مورد و ${info.ni || 0} صنف`}</div>` : ""}
+            ${info.err ? `<div class="small" style="color:var(--bad,#C92A2A)">${esc(info.err)}</div>` : ""}</div>
+        </div>
+        <button class="btn ghost" id="offnow" style="margin-top:10px" ${navigator.onLine ? "" : "disabled"}>جهّز دلوقتي</button>
+        <p class="small muted" style="margin:8px 2px 0">التطبيق بيحفظ لوحده كل البيانات (التقارير، القوايم، كشوف الحساب، كروت الأصناف) وإنت على النت، فلما النت يقطع تفتح أي حاجة بآخر بيانات اتحفظت.</p>`;
+    }
+    el.innerHTML = `<div class="card">${body}</div>`;
+    const b = document.getElementById("offnow");
+    if (b) b.onclick = () => offlinePack(true, true);
+  }
   window.addEventListener("offline", () => setOffline(true));
 
   function staleNote(r) {
@@ -1332,6 +1536,7 @@
         </div>
       </div>
       <div id="install"></div>
+      <div class="section-title"><span>البيانات من غير إنترنت</span></div><div id="offline"></div>
       ${isBoss() ? `<div class="section-title"><span>الإشعارات</span></div><div id="push"></div>
         <div class="section-title"><span>آخر الإشعارات اللي اتبعتت</span><small>من السيرفر</small></div><div id="pushlog">${loading}</div>` : ""}
       ${isAdmin() ? `<div class="section-title"><span>الإدارة</span></div>
@@ -1360,7 +1565,8 @@
       }).catch((e) => { const el = document.getElementById("pushlog"); if (el) el.innerHTML = errBox(e); });
     }
     document.getElementById("logout").onclick = logout;
-    document.getElementById("clear").onclick = () => { cacheClear(); toast("اتمسحت البيانات المحفوظة"); };
+    document.getElementById("clear").onclick = async () => { await cacheClear(); renderOffStatus(); toast("اتمسحت البيانات المحفوظة"); };
+    renderOffStatus();
   }
 
   function renderInstallCard() {
@@ -2721,7 +2927,7 @@
     try { session = (await sb.auth.getSession()).data.session; } catch (e) { /* */ }
     if (!session) {
       // بدون إنترنت والجلسة محتاجة تتجدد: نكمل بآخر بيانات محفوظة
-      const cachedMe = cacheGet("app_me:{}");
+      const cachedMe = await cacheGet("app_me:{}");
       if (!navigator.onLine && cachedMe && cachedMe.v && localStorage.getItem("drsalama-auth")) {
         state.me = cachedMe.v; setOffline(true); route(); return;
       }
@@ -2742,6 +2948,7 @@
     if (!state.me.active || !["admin", "manager", "sales"].includes(state.me.role)) { renderPending(); return; }
     if (/access_token|error_description/.test(location.hash)) history.replaceState(null, "", location.pathname + "#/");
     route();
+    setTimeout(maybeOfflinePack, 5000);
   }
 
   window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); state.installPrompt = e; renderInstallCard(); });

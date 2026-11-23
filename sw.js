@@ -1,5 +1,5 @@
 // مخزن د/محمد سلامه — Service Worker: تشغيل بدون إنترنت + الإشعارات
-const VERSION = "v2.6.3";
+const VERSION = "v2.7.0";
 const SHELL = `shell-${VERSION}`;
 const FILES = [
   "./", "./index.html", "./styles.css", "./app.js", "./config.js",
@@ -32,9 +32,12 @@ self.addEventListener("fetch", (e) => {
   e.respondWith((async () => {
     const cache = await caches.open(SHELL);
     try {
-      const res = await fetch(req, { cache: "no-cache" });
-      if (res.ok) cache.put(req, res.clone());
-      return res;
+      // النت الضعيف: لو الملف محفوظ وما وصلش خلال 4 ثواني، نفتح المحفوظ على طول
+      const net = fetch(req, { cache: "no-cache" }).then((res) => { if (res.ok) cache.put(req, res.clone()); return res; });
+      const saved = await cache.match(req, { ignoreSearch: true });
+      if (!saved) return await net;
+      net.catch(() => {});
+      return await Promise.race([net, new Promise((r) => setTimeout(() => r(saved), 4000))]);
     } catch (err) {
       const hit = await cache.match(req, { ignoreSearch: true });
       if (hit) return hit;

@@ -666,3 +666,12 @@ main.enter { animation: page-in .32s cubic-bezier(.2,.7,.2,1); }
 .habit b { color: var(--accent-strong); }
 /* أيقونات جوه الأزرار (زرار «احسب دلوقتي» كان بيكبر) */
 .btn svg { width: 20px; height: 20px; flex: none; }
+
+/* ===== v2.7 الأوفلاين ===== */
+.off-prog { height: 6px; border-radius: 4px; background: var(--line, #E6E8EC); overflow: hidden; margin-top: 10px; }
+.off-prog i { display: block; height: 100%; background: var(--accent, #F08A24); border-radius: 4px; transition: width .3s; }
+.off-prog i.ind { width: 40% !important; animation: offind 1.2s ease-in-out infinite; }
+@keyframes offind { 0% { transform: translateX(150%); } 100% { transform: translateX(-250%); } }
+.off-ic { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; flex: none;
+  background: rgba(242,164,58,.15); color: #D9480F; }
+.off-ic.ok { background: rgba(46,125,50,.12); color: #2E7D32; }
