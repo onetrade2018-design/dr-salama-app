@@ -481,11 +481,8 @@
           ${info.err ? `<div class="small" style="color:var(--bad,#C92A2A)">${esc(info.err)}</div>` : ""}</div>
       </div>
       ${off.running ? `<div class="off-prog"><i style="width:${pct == null ? 100 : pct}%"${pct == null ? ' class="ind"' : ""}></i></div>` : ""}
-      <p class="small muted" style="margin:8px 2px 0">مش محتاج تعمل حاجة: وإنت على النت التطبيق بيحفظ كل البيانات أول بأول، ولما النت يقطع بتفتح أي حاجة بآخر بيانات قبل ما يقطع.</p>
-      ${!off.running && navigator.onLine ? `<button class="btn ghost sm" id="offnow" style="margin-top:8px">حدّث دلوقتي</button>` : ""}
+      <p class="small muted" style="margin:8px 2px 0">مفيش حاجة محتاج تعملها: طول ما فيه نت كل البيانات بتتحفظ أول بأول، ولما النت يقطع بتفتح أي حاجة بآخر بيانات قبل ما يقطع.</p>
     </div>`;
-    const b = document.getElementById("offnow");
-    if (b) b.onclick = () => offlinePack(true);
   }
   window.addEventListener("offline", () => setOffline(true));
 
@@ -3215,7 +3212,19 @@
   window.addEventListener("appinstalled", () => { state.installPrompt = null; renderInstallCard(); toast("اتثبت التطبيق ✅"); });
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    // أي إصدار جديد بيتركب لوحده: أول ما يوصل التطبيق بيفتح بيه من غير ما حد يعمل حاجة
+    const hadSW = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadSW || reloaded) return;
+      reloaded = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+      const check = () => reg.update().catch(() => {});
+      setInterval(check, 30 * 60 * 1000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+    }).catch(() => {});
     navigator.serviceWorker.addEventListener("message", (e) => {
       if (e.data && e.data.type === "open" && e.data.url) location.hash = e.data.url.replace(/^.*#/, "#");
     });
