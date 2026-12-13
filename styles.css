@@ -675,3 +675,44 @@ main.enter { animation: page-in .32s cubic-bezier(.2,.7,.2,1); }
 .off-ic { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; flex: none;
   background: rgba(242,164,58,.15); color: #D9480F; }
 .off-ic.ok { background: rgba(46,125,50,.12); color: #2E7D32; }
+
+/* ===== v2.8 المحاسبة ===== */
+.acc-hero .acc-big { font-size: 34px; font-weight: 700; line-height: 1.2; margin: 6px 0 8px; color: var(--orange-hi); }
+.acc-hero .acc-big.neg { color: #FF8A80; }
+.acc-hero .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: rgba(255,255,255,.82); }
+.acc-hero .meta b { color: #fff; font-weight: 700; }
+.acc-hero .chg { background: rgba(255,255,255,.14); color: #fff; }
+.acc-hint { margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(245,124,0,.18); color: #FFD8A8; font-size: 13px; }
+.acc-kvs .kv b { font-weight: 700; }
+.acc-kvs .kv.strong > span { color: var(--ink); }
+.acc-kvs .kv.total { border-bottom: 0; padding-top: 12px; font-size: 16px; }
+.acc-kvs .kv.total > span { color: var(--ink); font-weight: 700; }
+.acc-kvs .kv.total b { font-size: 18px; }
+.acc-kvs .kv .chg { margin-inline-start: 4px; font-size: 12px; }
+.acc-bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--line); }
+.acc-bar i { display: block; height: 100%; }
+.acc-bar .g, .acc-legend .g { background: #2E7D32; }
+.acc-bar .q, .acc-legend .q { background: #F2A43A; }
+.acc-bar .e, .acc-legend .e { background: #C92A2A; }
+.acc-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
+.acc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.acc-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.acc-rev { align-items: flex-start; }
+.acc-rev .sub + .sub { margin-top: 2px; }
+.acc-cost { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.acc-cost .input { flex: 1; min-width: 120px; min-height: 40px; }
+.acc-cost .btn { min-height: 40px; padding: 0 14px; }
+.btn.sm { min-height: 34px; padding: 0 10px; font-size: 13px; flex: none; width: auto; }
+#expf label { margin-bottom: -4px; }
+
+/* ===== v2.9 مراجعة الحسابات ===== */
+.aud-hero { text-align: center; }
+.aud-hero .aud-ic { width: 52px; height: 52px; margin: 2px auto 8px; border-radius: 50%; display: grid; place-items: center; font-size: 26px; font-weight: 800; }
+.aud-hero.good .aud-ic { background: rgba(105, 219, 124, .18); color: #8CE99A; }
+.aud-hero.bad .aud-ic { background: rgba(255, 138, 128, .2); color: #FFA8A8; }
+.aud-hero .aud-t { font-size: 19px; font-weight: 700; color: var(--orange-hi); margin-bottom: 8px; }
+.aud-hero.good .aud-t { color: #fff; }
+.aud-hero .meta { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: rgba(255,255,255,.8); }
+.aud-hero .meta b { color: #fff; }
+details.card summary { cursor: pointer; font-weight: 600; }
+.aud-okbox { background: rgba(46,125,50,.08); border-color: rgba(46,125,50,.25); color: #2E7D32; font-weight: 600; }

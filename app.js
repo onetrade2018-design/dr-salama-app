@@ -214,7 +214,7 @@
     try { Object.keys(localStorage).filter((k) => k.startsWith(CACHE_PREFIX)).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* */ }
     const db = await idb();
     if (db) await new Promise((res) => { try { const tx = db.transaction(IDB_STORE, "readwrite"); tx.objectStore(IDB_STORE).clear(); tx.oncomplete = () => res(); tx.onerror = () => res(); } catch (e) { res(); } });
-    try { localStorage.removeItem("off-at"); localStorage.removeItem("off-info"); } catch (e) { /* */ }
+    try { ["off-info", "off-at", "off-cur", "off-last"].forEach((k) => localStorage.removeItem(k)); } catch (e) { /* */ }
   }
 
   class AppError extends Error {
@@ -245,7 +245,7 @@
     sb.rpc(fn, args).then(({ data, error }) => {
       inflight.delete(key);
       if (error) { if (isNetErr(error)) setOffline(true); return; }
-      setOffline(false);
+      setOffline(false); markOnline();
       const changed = JSON.stringify(data) !== JSON.stringify(cached.v);
       cachePut(key, data);
       if (changed && location.hash === hash) scheduleRerender();
@@ -272,7 +272,7 @@
         throw new AppError(msg, "server");
       }
       if (opts.cache !== false) cachePut(key, data);
-      setOffline(false);
+      setOffline(false); markOnline();
       return { data, stale: false };
     } catch (err) {
       if (err instanceof AppError) throw err;
@@ -297,15 +297,14 @@
     const bar = document.getElementById("offline-bar");
     if (!bar) return;
     bar.hidden = !state.offlineSince;
-    const info = offInfo(), at = info.full || info.lists;
-    bar.textContent = "بدون إنترنت — بتشوف البيانات المحفوظة" + (at ? " (آخر تحديث " + ago(at) + ")" : "");
+    const at = Math.max(Number(localStorage.getItem("off-last")) || 0, offInfo().lists || 0);
+    bar.textContent = at ? "بدون إنترنت — بيانات " + whenTxt(at).split(" — ")[1].replace(" الساعة", "") : "بدون إنترنت — بتشوف آخر بيانات اتحفظت";
   }
   window.addEventListener("online", () => { setOffline(false); route(); setTimeout(() => maybeOfflinePack(), 3000); });
 
   // ================= تجهيز البيانات للأوفلاين =================
   // وإحنا أونلاين: بنحفظ كل القوائم والتقارير + كشف حساب وتحليل كل عميل/مورد + كارت وتحليل كل صنف
   // عشان لما النت يقطع يبقى كل حاجة متاحة بآخر بيانات قبل ما يقطع
-  const OFF_LISTS_MS = 45 * 60 * 1000, OFF_FULL_MS = 12 * 3600 * 1000;
   const off = { running: false, phase: "", done: 0, total: 0 };
   function offInfo() { try { return JSON.parse(localStorage.getItem("off-info") || "{}"); } catch (e) { return {}; } }
   function offSave(o) { try { localStorage.setItem("off-info", JSON.stringify(o)); } catch (e) { /* */ } }
@@ -345,6 +344,7 @@
       .forEach((f) => L.push(["stock_analysis", { p_status: f, p_q: "", p_limit: 300 }]));
     ["overdue", "late", "stopped", "seasonal", "A", "B", "C", "all"]
       .forEach((f) => L.push(["customer_analysis", { p_filter: f, p_q: "", p_limit: 300 }]));
+    if (isAdmin()) L.push(["acc_overview", {}]);
     return L;
   }
   async function rpcRaw(fn, args) {
@@ -352,113 +352,140 @@
     if (error) throw error;
     return data;
   }
-  async function offlinePack(full, manual) {
+  // التحديث الأوتوماتيك: شغال لوحده طول ما فيه نت، ومن غير أي زرار
+  //   * القوايم والتقارير: كل 10 دقايق
+  //   * فهرس البحث: كل 30 دقيقة
+  //   * كشوف الحساب وكروت الأصناف: على دفعات، وبيكمل من مكان ما وقف لو التطبيق اتقفل أو النت قطع
+  const OFF_LISTS_MS = 10 * 60 * 1000, OFF_INDEX_MS = 30 * 60 * 1000, OFF_ROUND_MS = 2 * 3600 * 1000;
+  function offCur() { try { return JSON.parse(localStorage.getItem("off-cur") || "null"); } catch (e) { return null; } }
+  function offCurSave(c) { try { if (c) localStorage.setItem("off-cur", JSON.stringify(c)); else localStorage.removeItem("off-cur"); } catch (e) { /* */ } }
+  function whenTxt(ts) {
+    const t = new Intl.DateTimeFormat("ar-EG-u-nu-latn", { hour: "numeric", minute: "2-digit", timeZone: "Africa/Cairo" }).format(new Date(ts));
+    const d = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo" }).format(new Date(ts));
+    const day = d === cairoToday() ? "النهارده" : d === addDays(cairoToday(), -1) ? "امبارح" : shortDate(d);
+    return `${ago(ts)} — ${day} الساعة ${t}`;
+  }
+  function markOnline() { const n = Date.now(); if (n - (Number(localStorage.getItem("off-last")) || 0) > 15000) { try { localStorage.setItem("off-last", String(n)); } catch (e) { /* */ } } }
+  async function offlinePack(force) {
     if (off.running || !navigator.onLine || !state.me) return;
     off.running = true;
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* */ }
     const info = offInfo();
     delete info.err;
+    const now = Date.now();
     try {
-      const lists = offlineLists();
-      Object.assign(off, { phase: "lists", done: 0, total: lists.length });
-      renderOffStatus();
-      let i = 0, fails = 0;
-      const worker = async () => {
-        while (i < lists.length) {
-          const [fn, args] = lists[i++];
-          try { cachePut(fn + ":" + JSON.stringify(args), await rpcRaw(fn, args)); }
-          catch (e) { fails++; if (isNetErr(e)) throw e; }
-          off.done++; renderOffStatus();
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
-      info.lists = Date.now();
-      if (full) {
+      // 1) القوايم والتقارير
+      if (force || !info.lists || now - info.lists > OFF_LISTS_MS) {
+        const lists = offlineLists();
+        Object.assign(off, { phase: "lists", done: 0, total: lists.length });
+        renderOffStatus();
+        let i = 0;
+        const worker = async () => {
+          while (i < lists.length) {
+            const [fn, args] = lists[i++];
+            try { cachePut(fn + ":" + JSON.stringify(args), await rpcRaw(fn, args)); }
+            catch (e) { if (isNetErr(e)) throw e; }
+            off.done++; renderOffStatus();
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+        info.lists = Date.now(); markOnline(); offSave(info);
+      }
+      // 2) فهرس البحث
+      if (force || !info.index || now - info.index > OFF_INDEX_MS) {
         Object.assign(off, { phase: "index", done: 0, total: 0 }); renderOffStatus();
         const idx = await rpcRaw("offline_index", {});
         cachePut("offline_index:{}", idx);
-        info.np = (idx.parties || []).length; info.ni = (idx.items || []).length;
-        if (isBoss()) {
-          const kinds = [["parties", info.np], ["items", 0]];
-          const got = { parties: 0, items: 0 };
-          for (const [kind, total] of kinds) {
-            Object.assign(off, { phase: kind, done: 0, total });
-            renderOffStatus();
-            let offset = 0, size = 12;
-            for (;;) {
-              if (!navigator.onLine) throw new Error("offline");
-              let batch;
-              try { batch = await rpcRaw("offline_bundle", { p_kind: kind, p_offset: offset, p_limit: size }); }
-              catch (e) {
-                if (!isNetErr(e) && size > 3 && /timeout|57014/i.test((e.message || "") + e.code)) { size = Math.max(3, size >> 1); continue; }
-                throw e;
-              }
-              if (!batch || !batch.length) break;
-              const pairs = [];
-              batch.forEach((x) => {
-                if (kind === "parties") {
-                  if (x.d) pairs.push(["party_detail:" + JSON.stringify({ p_key: x.k }), x.d]);
-                  if (x.a) pairs.push(["party_analysis:" + JSON.stringify({ p_key: x.k }), x.a]);
-                } else {
-                  if (x.d) pairs.push(["item_card:" + JSON.stringify({ p_code: x.k, p_days: 365 }), x.d]);
-                  if (x.a) pairs.push(["item_analysis:" + JSON.stringify({ p_code: x.k }), x.a]);
-                }
-              });
-              await cachePutMany(pairs);
-              offset += batch.length; got[kind] = offset; off.done = offset;
-              renderOffStatus();
-              if (batch.length < size) break;
-            }
-          }
-          info.cp = got.parties; info.ci = got.items;
-        }
-        info.full = Date.now();
+        info.np = (idx.parties || []).length; info.ni = (idx.items || []).length; info.index = Date.now();
+        offSave(info);
       }
-      if (manual) toast(fails ? "اتجهزت البيانات (فيه " + fails + " قايمة ما اتحفظتش)" : "كل البيانات اتحفظت على الموبايل ✅");
+      // 3) كشوف الحساب وكروت الأصناف (بتكمل من مكان ما وقفت)
+      if (isBoss()) {
+        let cur = offCur();
+        if (!cur && (force || !info.full || now - info.full > OFF_ROUND_MS)) cur = { kind: "parties", offset: 0, size: 12, p: 0, i: 0 };
+        while (cur) {
+          if (!navigator.onLine || document.hidden && !force) throw new Error("offline");
+          Object.assign(off, { phase: cur.kind, done: cur.offset, total: cur.kind === "parties" ? info.np || 0 : 0 });
+          renderOffStatus();
+          let batch;
+          try { batch = await rpcRaw("offline_bundle", { p_kind: cur.kind, p_offset: cur.offset, p_limit: cur.size }); }
+          catch (e) {
+            if (isNetErr(e) || /offline_bundle/.test(e.message || "")) throw e;
+            if (cur.size > 2) { cur.size = Math.max(2, cur.size >> 1); offCurSave(cur); continue; }   // تقيلة: دفعة أصغر
+            batch = null; cur.offset += cur.size;                                                       // دفعة بايظة: نعديها
+            offCurSave(cur); continue;
+          }
+          const pairs = [];
+          (batch || []).forEach((x) => {
+            if (cur.kind === "parties") {
+              if (x.d) pairs.push(["party_detail:" + JSON.stringify({ p_key: x.k }), x.d]);
+              if (x.a) pairs.push(["party_analysis:" + JSON.stringify({ p_key: x.k }), x.a]);
+            } else {
+              if (x.d) pairs.push(["item_card:" + JSON.stringify({ p_code: x.k, p_days: 365 }), x.d]);
+              if (x.a) pairs.push(["item_analysis:" + JSON.stringify({ p_code: x.k }), x.a]);
+            }
+          });
+          if (pairs.length) await cachePutMany(pairs);
+          const n = (batch || []).length;
+          cur.offset += n;
+          if (cur.kind === "parties") cur.p = cur.offset; else cur.i = cur.offset;
+          if (n < cur.size) {
+            if (cur.kind === "parties") { cur = Object.assign(cur, { kind: "items", offset: 0, size: 12 }); }
+            else { info.full = Date.now(); info.cp = cur.p; info.ci = cur.i; cur = null; }
+          }
+          offCurSave(cur); markOnline();
+          if (cur && cur.kind === "items") info.cp = cur.p;
+          offSave(info);
+        }
+      }
     } catch (e) {
-      info.err = isNetErr(e) ? "النت قطع قبل ما يخلص — هيكمل لوحده لما يرجع"
-        : /offline_(index|bundle)/.test(e.message || "") ? "محتاج تشغيل ملف 15 على سوبابيز الأول"
-        : (e.message || "حصل خطأ");
-      if (manual) toast(info.err);
+      if (!isNetErr(e) && e.message !== "offline") {
+        info.err = /offline_(index|bundle)/.test(e.message || "") ? "محتاج تشغيل ملف 15 على سوبابيز" : (e.message || "حصل خطأ");
+      }
     } finally {
       off.running = false;
       offSave(info);
-      renderOffStatus();
+      renderOffStatus(); renderOfflineBar();
     }
   }
   function maybeOfflinePack() {
     if (!state.me || !navigator.onLine || off.running) return;
     const info = offInfo(), now = Date.now();
-    const full = !info.full || now - info.full > OFF_FULL_MS;
-    if (full || !info.lists || now - info.lists > OFF_LISTS_MS) offlinePack(full);
+    if (offCur() || !info.lists || now - info.lists > OFF_LISTS_MS || !info.index || now - info.index > OFF_INDEX_MS
+        || !info.full || now - info.full > OFF_ROUND_MS) offlinePack(false);
   }
-  setInterval(maybeOfflinePack, 10 * 60 * 1000);
+  setInterval(maybeOfflinePack, 3 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(maybeOfflinePack, 1500); });
   function renderOffStatus() {
     const el = document.getElementById("offline");
     if (!el) return;
-    const info = offInfo();
-    const PH = { lists: "بنحفظ القوايم والتقارير", index: "بنحفظ فهرس العملاء والأصناف", parties: "بنحفظ كشوف حساب العملاء والموردين", items: "بنحفظ كروت الأصناف" };
-    let body;
+    const info = offInfo(), cur = offCur();
+    const last = Math.max(Number(localStorage.getItem("off-last")) || 0, info.lists || 0);
+    const PH = { lists: "بيحدّث القوايم والتقارير", index: "بيحدّث فهرس البحث", parties: "بيحفظ كشوف حساب العملاء والموردين", items: "بيحفظ كروت الأصناف" };
+    const ready = !!info.full || (info.lists && info.index);
+    let line2;
     if (off.running) {
-      const pct = off.total ? Math.min(100, Math.round((off.done / off.total) * 100)) : null;
-      body = `<div class="row"><div class="grow"><div style="font-weight:700">${PH[off.phase] || "بنجهز البيانات"}…</div>
-          <div class="small muted num">${off.done}${off.total ? " / " + off.total : ""}</div></div></div>
-        <div class="off-prog"><i style="width:${pct == null ? 100 : pct}%"${pct == null ? ' class="ind"' : ""}></i></div>`;
+      line2 = `${PH[off.phase] || "بيحدّث"}… <span class="num">${off.done}${off.total ? " / " + off.total : ""}</span>`;
+    } else if (cur) {
+      line2 = `لسه بيكمّل حفظ ${cur.kind === "parties" ? "كشوف الحساب" : "كروت الأصناف"} ${cur.offset ? `(وقف عند <span class="num">${cur.offset}</span>) ` : ""}— هيكمل لوحده`;
     } else {
-      const ok = !!info.full;
-      body = `<div class="row">
-          <div class="off-ic ${ok ? "ok" : ""}">${ok ? "✓" : "!"}</div>
-          <div class="grow"><div style="font-weight:700">${ok ? "البيانات جاهزة من غير إنترنت" : "البيانات لسه ما اتجهزتش للأوفلاين"}</div>
-            <div class="small muted">${info.full ? "آخر تجهيز كامل " + esc(ago(info.full)) : "أول ما تدوس «جهّز دلوقتي» أو يفضل التطبيق مفتوح شوية"}${info.lists && info.lists > (info.full || 0) + 60000 ? " • القوايم اتحدثت " + esc(ago(info.lists)) : ""}</div>
-            ${info.full ? `<div class="small muted num">محفوظ: ${info.cp != null ? `${info.cp} كشف حساب و ${info.ci} كارت صنف` : `${info.np || 0} عميل/مورد و ${info.ni || 0} صنف`}</div>` : ""}
-            ${info.err ? `<div class="small" style="color:var(--bad,#C92A2A)">${esc(info.err)}</div>` : ""}</div>
-        </div>
-        <button class="btn ghost" id="offnow" style="margin-top:10px" ${navigator.onLine ? "" : "disabled"}>جهّز دلوقتي</button>
-        <p class="small muted" style="margin:8px 2px 0">التطبيق بيحفظ لوحده كل البيانات (التقارير، القوايم، كشوف الحساب، كروت الأصناف) وإنت على النت، فلما النت يقطع تفتح أي حاجة بآخر بيانات اتحفظت.</p>`;
+      line2 = info.full ? `محفوظ: <span class="num">${info.cp || 0}</span> كشف حساب و <span class="num">${info.ci || 0}</span> كارت صنف` : "";
     }
-    el.innerHTML = `<div class="card">${body}</div>`;
+    const pct = off.running && off.total ? Math.min(100, Math.round((off.done / off.total) * 100)) : null;
+    el.innerHTML = `<div class="card">
+      <div class="row">
+        <div class="off-ic ${ready ? "ok" : ""}">${ready ? "✓" : "…"}</div>
+        <div class="grow"><div style="font-weight:700">${navigator.onLine ? "بيتحدّث لوحده طول ما فيه نت" : "من غير نت — شغال على آخر بيانات"}</div>
+          <div class="small muted">${last ? "آخر تحديث " + esc(whenTxt(last)) : "لسه أول تحديث"}</div>
+          ${line2 ? `<div class="small muted">${line2}</div>` : ""}
+          ${info.err ? `<div class="small" style="color:var(--bad,#C92A2A)">${esc(info.err)}</div>` : ""}</div>
+      </div>
+      ${off.running ? `<div class="off-prog"><i style="width:${pct == null ? 100 : pct}%"${pct == null ? ' class="ind"' : ""}></i></div>` : ""}
+      <p class="small muted" style="margin:8px 2px 0">مش محتاج تعمل حاجة: وإنت على النت التطبيق بيحفظ كل البيانات أول بأول، ولما النت يقطع بتفتح أي حاجة بآخر بيانات قبل ما يقطع.</p>
+      ${!off.running && navigator.onLine ? `<button class="btn ghost sm" id="offnow" style="margin-top:8px">حدّث دلوقتي</button>` : ""}
+    </div>`;
     const b = document.getElementById("offnow");
-    if (b) b.onclick = () => offlinePack(true, true);
+    if (b) b.onclick = () => offlinePack(true);
   }
   window.addEventListener("offline", () => setOffline(true));
 
@@ -496,7 +523,7 @@
     const h = location.hash;
     if (h.startsWith("#/part")) return "parties";
     if (h.startsWith("#/item")) return "items";
-    if (/^#\/(report|week|month|stock|turnover|customers|alerts|settings)/.test(h)) return "report";
+    if (/^#\/(report|week|month|stock|turnover|customers|alerts|settings|accounting|audit)/.test(h)) return "report";
     if (h.startsWith("#/me") || h.startsWith("#/user")) return "me";
     if (h.startsWith("#/invoice")) return "";
     return "home";
@@ -1803,6 +1830,8 @@
   const numOrNull = (v) => { const s = String(v == null ? "" : v).trim(); if (!s) return null; const n = Number(s); return isFinite(n) ? n : null; };
   const monthName = (ym) => { const [y, m] = String(ym).split("-"); return `${MONTHS[Number(m) - 1] || ""} ${y || ""}`; };
   const hubIcon = {
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V5a2 2 0 012-2h9"/></svg>',
+    coin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>',
     bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1112 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9"/><path d="M10 20a2 2 0 004 0"/></svg>',
     gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>',
   };
@@ -1851,6 +1880,8 @@
       <div id="toplist">${loading}</div>
       <div class="section-title"><span>التقارير والتحليل</span></div>
       <div class="list">
+        ${isAdmin() ? hubRow("#/accounting", "المحاسبة", "الربح والخسارة كل 3 شهور وكل سنة، ورأس المال والمخزون", hubIcon.coin) : ""}
+        ${hubRow("#/audit", "مراجعة الحسابات", "مقارنة كل الأرصدة بكويك سيل — بتشتغل لوحدها كل ساعة", hubIcon.check)}
         ${hubRow("#/week", "التقرير الأسبوعي", "مقارنة بالأسبوع اللي فات، أكبر العملاء والأصناف، أعمار الديون", I.report)}
         ${hubRow("#/month", "التقرير الشهري", "مقارنة بالشهر اللي فات في المبيعات والتحصيلات وكل الأرقام", I.report)}
         ${hubRow("#/report/" + addDays(cairoToday(), -1), "تقارير الأيام اللي فاتت", "حركة أي يوم: مبيعات وتحصيلات ومشتريات", I.report)}
@@ -2827,6 +2858,233 @@
     ["dead_stock_days", "الصنف يعتبر راكد لو ما اتباعش من (يوم)", ""],
     ["seasonal_lead_days", "نبهني قبل موسم العميل الموسمي بـ (يوم)", ""],
   ];
+
+  // ================= المحاسبة (مدير النظام بس) =================
+  const ACC_SRC = { purchase: "من فواتير الشراء", manual: "إنت كتبتها", qs: "من كارت الصنف في كويك سيل", est: "تقديري", none: "مش معروفة" };
+  async function viewAccounting() {
+    if (!isAdmin()) { location.hash = "#/"; return; }
+    let mode = sessionStorage.getItem("acc-mode") || "year";
+    const main = shell({ title: "المحاسبة", back: true }, `
+      <div class="tabs" id="amode"><button data-m="year" class="${mode === "year" ? "on" : ""}">كل سنة</button><button data-m="quarter" class="${mode === "quarter" ? "on" : ""}">كل 3 شهور</button></div>
+      <div id="acc">${loading}</div>`);
+    let r;
+    try { r = await call("acc_overview", {}, { swr: true }); }
+    catch (e) { document.getElementById("acc").innerHTML = errBox(/acc_overview/.test(e.message || "") ? "محتاج تشغيل ملف 17 على سوبابيز الأول" : e); return; }
+    let d = r.data || {};
+    const put = (data) => { d = data || {}; cachePut("acc_overview:{}", d); draw(); };
+    document.getElementById("amode").onclick = (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      mode = b.dataset.m; sessionStorage.setItem("acc-mode", mode);
+      document.querySelectorAll("#amode button").forEach((x) => x.classList.toggle("on", x === b));
+      draw();
+    };
+    const pctTxt = (v) => v == null ? "" : `<span class="chg ${v > 0 ? "up" : v < 0 ? "down" : ""}">${v > 0 ? "▲" : v < 0 ? "▼" : ""} <span class="num">${Math.abs(v)}%</span></span>`;
+    const signMoney = (v) => `<span class="num ${v < 0 ? "minus" : ""}">${v < 0 ? "−" : ""}${money(Math.abs(v || 0))}</span>`;
+
+    function draw() {
+      const box = document.getElementById("acc");
+      if (!box) return;
+      const list = (mode === "year" ? d.years : d.quarters) || [];
+      if (!list.length) { box.innerHTML = empty("لسه مفيش بيانات كفاية"); return; }
+      let sel = sessionStorage.getItem("acc-sel-" + mode);
+      let i = list.findIndex((x) => x.key === sel);
+      if (i < 0) i = 0;
+      const p = list[i], prev = list[i + 1];
+      const word = mode === "year" ? "السنة" : "الربع";
+      const hasNet = p.net != null;
+      const top = hasNet ? p.net : p.gross;
+      const src = p.by_src || {}, tot = Object.values(src).reduce((a, b) => a + (Number(b) || 0), 0) || 1;
+      const good = ((Number(src.purchase) || 0) + (Number(src.manual) || 0)) / tot * 100;
+      const qsP = (Number(src.qs) || 0) / tot * 100, estP = 100 - good - qsP;
+      const yQuarters = mode === "year" ? (d.quarters || []).filter((q) => q.key.startsWith(p.key + "-")) : [];
+      const yearOf = p.key.slice(0, 4);
+      const yr = (d.years || []).find((y) => y.key === yearOf) || {};
+      box.innerHTML = `
+        ${staleNote(r)}
+        <div class="chips" id="asel">${list.map((x, n) => `<button class="chip ${n === i ? "on" : ""}" data-k="${esc(x.key)}">${esc(mode === "year" ? x.key : x.label.replace("الربع ", "ر. "))}</button>`).join("")}</div>
+        <div class="hero-card acc-hero">
+          <div class="lbl">${hasNet ? (top < 0 ? "صافي الخسارة" : "صافي الربح") : "مجمل الربح"} — ${esc(p.label)}${p.partial ? " (لحد دلوقتي)" : ""}</div>
+          <div class="acc-big num ${top < 0 ? "neg" : ""}">${top < 0 ? "−" : ""}${money(Math.abs(top))}</div>
+          <div class="meta">
+            <span>هامش <b class="num">${p.margin != null ? p.margin + "%" : "—"}</b></span>
+            <span>مبيعات <b class="num">${money(p.net_sales)}</b></span>
+            ${prev ? `<span>عن ${esc(prev.label)} ${change(hasNet && prev.net != null ? p.net : p.gross, hasNet && prev.net != null ? prev.net : prev.gross)}</span>` : ""}
+          </div>
+          ${!hasNet ? `<div class="acc-hint">اكتب مصروفات سنة ${esc(yearOf)} تحت عشان يطلع صافي الربح</div>` : ""}
+        </div>
+
+        <div class="section-title"><span>الأرباح والخسائر</span><small>${esc(shortDate(p.from))} – ${esc(shortDate(lastDay(p.to)))}</small></div>
+        <div class="card"><div class="kvs acc-kvs">
+          <div class="kv"><span>صافي المبيعات <small class="muted">(بعد المرتجعات)</small></span><b class="num">${money(p.net_sales)}</b></div>
+          <div class="kv"><span>تكلفة البضاعة اللي اتباعت</span><b class="num minus">−${money(p.cogs)}</b></div>
+          <div class="kv strong"><span>مجمل الربح <small class="muted">(هامش ${p.margin != null ? p.margin + "%" : "—"})</small></span><b>${signMoney(p.gross)}</b></div>
+          <div class="kv"><span>المصروفات ${mode === "quarter" && p.expenses != null ? `<small class="muted">(نصيب الربع من مصروفات السنة)</small>` : ""}</span><b class="num ${p.expenses != null ? "minus" : "muted"}">${p.expenses != null ? "−" + money(p.expenses) : "لسه ما اتكتبتش"}</b></div>
+          <div class="kv total"><span>صافي ${hasNet && p.net < 0 ? "الخسارة" : "الربح"}</span><b>${hasNet ? signMoney(p.net) : `<span class="muted">—</span>`}</b></div>
+        </div></div>
+
+        <div class="section-title"><span>رأس المال</span><small>في آخر ${word}</small></div>
+        <div class="card"><div class="kvs acc-kvs">
+          <div class="kv"><span>قيمة المخزون بالتكلفة ${p.inv_pct != null ? pctTxt(p.inv_pct) : ""}</span><b class="num">${money(p.inv_end)}</b></div>
+          <div class="kv"><span>فلوسنا عند العملاء</span><b class="num">${money(p.recv_end)}</b></div>
+          <div class="kv"><span>فلوس الموردين علينا</span><b class="num minus">−${money(p.pay_end)}</b></div>
+          ${mode === "year" ? `<div class="kv"><span>الفلوس الكاش (خزنة وبنك)</span><b class="num ${p.cash_end == null ? "muted" : ""}">${p.cash_end == null ? "مش متكتبة" : money(p.cash_end)}</b></div>` : ""}
+          <div class="kv total"><span>رأس المال آخر ${word}</span><b>${signMoney(p.capital_end)}</b></div>
+          ${p.capital_start != null ? `<div class="kv"><span>رأس المال أول ${word}</span><b class="num">${money(p.capital_start)}</b></div>
+          <div class="kv strong"><span>${p.cap_change < 0 ? "النقص" : "الزيادة"} في رأس المال ${pctTxt(p.cap_pct)}</span><b>${signMoney(p.cap_change)}</b></div>`
+          : `<div class="kv"><span class="muted">${esc(p.label)} هي بداية البيانات، فمفيش مقارنة</span></div>`}
+        </div>
+        ${p.owner_end ? `<p class="small muted" style="margin:10px 2px 0">منها فلوس الدكتور في الشغل (${esc(d.owner_name || "حساب الدكتور")}): <b class="num">${money(p.owner_end)}</b>${p.owner_start != null && p.owner_start !== p.owner_end ? ` — كانت <span class="num">${money(p.owner_start)}</span> أول ${word}` : ""}</p>` : ""}
+        <p class="small muted" style="margin:6px 2px 0">رأس المال = المخزون + فلوسنا عند العملاء${mode === "year" ? " + الكاش" : ""} − فلوس الموردين</p>
+        </div>
+
+        ${yQuarters.length > 1 ? `<div class="section-title"><span>ربع ربع في ${esc(yearOf)}</span></div>
+          <div class="list">${yQuarters.slice().reverse().map((q) => `<a class="list-item" data-q="${esc(q.key)}">
+            <div class="grow"><div class="title">${esc(q.label.replace(" " + yearOf, ""))}${q.partial ? ` <span class="tag">لحد دلوقتي</span>` : ""}</div>
+            <div class="sub">مبيعات <span class="num">${money(q.net_sales)}</span> • هامش <span class="num">${q.margin != null ? q.margin + "%" : "—"}</span></div></div>
+            <div class="end"><div class="bal num ${(q.net != null ? q.net : q.gross) < 0 ? "minus" : ""}">${money(q.net != null ? q.net : q.gross)}</div><div class="bal-label">${q.net != null ? "صافي الربح" : "مجمل الربح"}</div></div></a>`).join("")}</div>` : ""}
+
+        <div class="section-title"><span>مصروفات سنة ${esc(yearOf)}</span>${yr.year_saved ? `<small>متسجلة ✓</small>` : ""}</div>
+        <form class="card stack" id="expf">
+          <label class="small muted" for="exp">إجمالي مصروفات السنة كلها (إيجار، مرتبات، كهربا، نقل…)</label>
+          <input class="input num" id="exp" inputmode="decimal" placeholder="مثلاً 450000" value="${yr.expenses != null ? esc(yr.expenses) : ""}">
+          <label class="small muted" for="cash">الفلوس الكاش في الخزنة والبنك آخر السنة <span class="muted">(اختياري)</span></label>
+          <input class="input num" id="cash" inputmode="decimal" placeholder="سيبها فاضية لو مش عارف" value="${yr.cash_end != null ? esc(yr.cash_end) : ""}">
+          <input class="input" id="enote" placeholder="ملاحظة (اختياري)" value="${esc(yr.note || "")}">
+          <button class="btn" type="submit">حفظ</button>
+          <p class="small muted" style="margin:0">مصروفات كل 3 شهور بتتحسب لوحدها: مصروفات السنة مقسومة على شهورها.</p>
+        </form>
+
+        <div class="section-title"><span>دقة الحساب</span></div>
+        <div class="card">
+          <div class="acc-bar"><i class="g" style="width:${good.toFixed(1)}%"></i><i class="q" style="width:${qsP.toFixed(1)}%"></i><i class="e" style="width:${Math.max(0, estP).toFixed(1)}%"></i></div>
+          <div class="acc-legend small">
+            <span><i class="g"></i>تكلفة حقيقية <b class="num">${Math.round(good)}%</b></span>
+            <span><i class="q"></i>من كارت الصنف <b class="num">${Math.round(qsP)}%</b></span>
+            <span><i class="e"></i>تقديري <b class="num">${Math.max(0, Math.round(estP))}%</b></span>
+          </div>
+          <p class="small muted" style="margin:8px 0 0">النسب دي من مبيعات ${esc(p.label)}. أصناف كتير اتشرت في كويك سيل بسعر 1 جنيه، فتكلفتها بتتاخد من كارت الصنف أو بتتقدّر بهامش <b class="num">${esc(d.est_margin != null ? d.est_margin : "—")}%</b> (متوسط هامشك الحقيقي). اكتب سعر الشراء الصح للأصناف اللي تحت والربح يتظبط.</p>
+        </div>
+
+        ${(d.review || []).length ? `<div class="section-title"><span>أصناف محتاجة سعر الشراء الحقيقي</span><small>بالأكثر مبيعاً</small></div>
+          <div class="list" id="rev">${d.review.map((x, n) => `<div class="list-item acc-rev ${n >= 12 ? "more" : ""}" data-code="${esc(x.code)}" ${n >= 12 ? "hidden" : ""}>
+            <div class="grow"><div class="title ellipsis">${esc(x.name)}</div>
+              <div class="sub">بيتباع بمتوسط <span class="num">${money(x.sale_price)}</span> • مبيعات سنة <span class="num">${money(x.sales_12m)}</span></div>
+              <div class="sub">التكلفة المستخدمة <b class="num">${money(x.cost)}</b> <span class="tag ${x.src === "manual" ? "green" : x.src === "qs" ? "" : "red"}">${ACC_SRC[x.src] || ""}</span></div>
+              <form class="acc-cost" hidden><input class="input num" inputmode="decimal" placeholder="سعر شراء الوحدة" value="${x.src === "manual" ? esc(x.cost) : ""}"><button class="btn" type="submit">حفظ</button>${x.src === "manual" ? `<button class="btn ghost" type="button" data-clear>رجّعها أوتوماتيك</button>` : ""}</form>
+            </div>
+            <button class="btn ghost sm" type="button" data-edit>${x.src === "manual" ? "عدّل" : "اكتب السعر"}</button></div>`).join("")}</div>
+          ${d.review.length > 12 ? `<button class="btn ghost more" id="revmore">عرض الكل (${d.review.length})</button>` : ""}` : ""}
+
+        <div class="muted small center" style="margin:14px 0 6px">آخر حساب ${esc(ago(d.computed_at))}</div>
+        <button class="btn ghost" id="arecalc" style="width:100%">احسب دلوقتي</button>`;
+
+      document.getElementById("asel").onclick = (e) => {
+        const b = e.target.closest("[data-k]"); if (!b) return;
+        sessionStorage.setItem("acc-sel-" + mode, b.dataset.k); draw();
+      };
+      box.querySelectorAll("[data-q]").forEach((a) => a.onclick = () => {
+        mode = "quarter"; sessionStorage.setItem("acc-mode", mode); sessionStorage.setItem("acc-sel-quarter", a.dataset.q);
+        document.querySelectorAll("#amode button").forEach((x) => x.classList.toggle("on", x.dataset.m === mode));
+        draw(); window.scrollTo(0, 0);
+      });
+      const numOf = (v) => { v = String(v || "").replace(/[٠-٩]/g, (c) => "٠١٢٣٤٥٦٧٨٩".indexOf(c)).replace(/٫/g, ".").replace(/[,،٬\s]/g, ""); return v === "" ? null : Number(v); };
+      document.getElementById("expf").onsubmit = async (e) => {
+        e.preventDefault();
+        const ex = numOf(document.getElementById("exp").value), ca = numOf(document.getElementById("cash").value);
+        if ((ex != null && !(ex >= 0)) || (ca != null && isNaN(ca))) { toast("اكتب رقم بس"); return; }
+        const btn = e.target.querySelector("button"); btn.disabled = true;
+        try {
+          const res = await call("acc_save_year", { p_year: Number(yearOf), p_expenses: ex, p_cash_end: ca, p_note: document.getElementById("enote").value.trim() || null }, { cache: false });
+          toast("اتحفظ ✅"); put(res.data);
+        } catch (err) { toast(err.message || "حصل خطأ"); btn.disabled = false; }
+      };
+      const more = document.getElementById("revmore");
+      if (more) more.onclick = () => { box.querySelectorAll(".acc-rev.more").forEach((x) => (x.hidden = false)); more.remove(); };
+      box.querySelectorAll(".acc-rev").forEach((row) => {
+        const f = row.querySelector("form");
+        row.querySelector("[data-edit]").onclick = () => { f.hidden = !f.hidden; if (!f.hidden) f.querySelector("input").focus(); };
+        const save = async (val) => {
+          f.querySelectorAll("button").forEach((b) => (b.disabled = true));
+          try { const res = await call("acc_set_item_cost", { p_code: row.dataset.code, p_cost: val }, { cache: false }); toast("اتحفظ واتحسب الربح من جديد ✅"); put(res.data); }
+          catch (err) { toast(err.message || "حصل خطأ"); f.querySelectorAll("button").forEach((b) => (b.disabled = false)); }
+        };
+        f.onsubmit = (e) => { e.preventDefault(); const v = numOf(f.querySelector("input").value); if (!(v >= 0)) { toast("اكتب السعر رقم"); return; } save(v); };
+        const c = f.querySelector("[data-clear]"); if (c) c.onclick = () => save(null);
+      });
+      document.getElementById("arecalc").onclick = async (e) => {
+        const b = e.target; b.disabled = true; b.textContent = "بنحسب…";
+        try { const res = await call("acc_refresh", {}, { cache: false }); toast("اتحسب ✅"); put(res.data); }
+        catch (err) { toast(err.message || "حصل خطأ"); b.disabled = false; b.textContent = "احسب دلوقتي"; }
+      };
+    }
+    draw();
+  }
+  function lastDay(iso) { const d = new Date(String(iso).slice(0, 7) + "-01T12:00:00Z"); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0); return d.toISOString().slice(0, 10); }
+
+
+  // ================= مراجعة الحسابات =================
+  const SYNC_LABEL = { sales_lines: "فواتير البيع", sales_returns: "مرتجعات البيع", purchase_lines: "فواتير الشراء", purchase_returns: "مرتجعات الشراء",
+    customer_ledger: "كشف حساب العملاء", supplier_ledger: "كشف حساب الموردين", cash_moves: "حركة الخزنة", stock_adjustments: "تسويات الجرد",
+    stock_snapshot: "أرصدة المخزن", customers: "العملاء", suppliers: "الموردين", items: "الأصناف", item_groups: "مجموعات الأصناف", cash_categories: "بنود الخزنة" };
+  async function viewAudit() {
+    if (!isBoss()) { location.hash = "#/"; return; }
+    const main = shell({ title: "مراجعة الحسابات", back: true }, `<div id="aud">${loading}</div>`);
+    const run = async (fix) => {
+      const box = document.getElementById("aud");
+      if (!box) return;
+      let r;
+      try { r = await call("audit_accounts", { p_fix: !!fix }); }
+      catch (e) { box.innerHTML = errBox(/audit_accounts/.test(e.message || "") ? "محتاج تشغيل ملف 18 على سوبابيز الأول" : e); return; }
+      const d = r.data || {}, sync = d.sync || [], badSync = sync.filter((x) => !x.ok), st = d.stock || {};
+      const ok = !!d.ok;
+      box.innerHTML = `
+        ${staleNote(r)}
+        <div class="hero-card aud-hero ${ok ? "good" : "bad"}">
+          <div class="aud-ic">${ok ? "✓" : "!"}</div>
+          <div class="aud-t">${ok ? "كل الحسابات مطابقة لكويك سيل" : (d.parties_bad ? `${d.parties_bad} حساب رصيده مختلف عن كويك سيل` : "فيه بيانات ما اتنقلتش كاملة")}</div>
+          <div class="meta"><span>اتراجع <b class="num">${d.parties_total || 0}</b> حساب (عملاء وموردين)</span><span>${esc(ago(d.at))}</span></div>
+        </div>
+
+        <div class="section-title"><span>النقل من جهاز الحسابات</span></div>
+        <div class="card">
+          <div class="kv"><span>برنامج المزامنة</span><b class="${d.agent_late ? "minus" : "plus"}">${d.agent_seen ? (d.agent_late ? "آخر اتصال " : "شغال — آخر اتصال ") + esc(ago(d.agent_seen)) : "لسه ما اتصلش"}</b></div>
+          <div class="kv"><span>الجداول اللي اتنقلت كاملة</span><b class="num ${badSync.length ? "minus" : "plus"}">${sync.length - badSync.length} / ${sync.length}</b></div>
+          ${badSync.map((x) => `<div class="kv"><span>${esc(SYNC_LABEL[x.table] || x.table)}</span><b class="num minus">كويك سيل ${x.source} • هنا ${x.cloud}</b></div>`).join("")}
+          ${d.agent_late ? `<p class="small muted" style="margin:8px 0 0">جهاز الحسابات مقفول أو برنامج المزامنة واقف، فالأرقام هنا لحد آخر اتصال بس.</p>` : ""}
+        </div>
+
+        <div class="section-title"><span>أرصدة العملاء والموردين</span>${d.parties_bad ? `<small>${d.parties_bad} مختلف</small>` : ""}</div>
+        ${(d.parties || []).length ? `<div class="list">${d.parties.map((x) => `<a class="list-item" href="#/party/${encodeURIComponent(x.key)}">
+            <div class="grow"><div class="title ellipsis">${esc(x.name)}</div>
+            <div class="sub">في التطبيق <span class="num">${money(x.app)}</span> • في كويك سيل <span class="num">${money(x.qs)}</span></div></div>
+            <div class="end"><div class="bal num minus">${money(Math.abs(x.diff))}</div><div class="bal-label">الفرق</div></div></a>`).join("")}</div>`
+          : `<div class="card small aud-okbox">✓ كل رصيد في التطبيق = رصيده في كشف حساب كويك سيل بالظبط</div>`}
+
+        ${st.diff ? `<div class="section-title"><span>أرصدة الأصناف</span><small>${st.diff} مختلف</small></div>
+          <details class="card"><summary class="small">أصناف رصيدها مختلف عن تقرير المخزن في كويك سيل (للمعلومة)</summary>
+            <div class="kvs" style="margin-top:8px">${(st.list || []).map((x) => `<div class="kv"><span>${esc(x.name)} <small class="muted num">${esc(x.code)}</small></span><b class="num">هنا ${qty(x.app)} • هناك ${qty(x.qs)}</b></div>`).join("")}</div>
+            <p class="small muted" style="margin:8px 0 0">تقرير المخزن في كويك سيل بيتحدث لما حد يفتحه هناك، والأصناف اللي اتمسح كارتها من كويك سيل بيفضل لها حركات قديمة.</p></details>` : ""}
+
+        <div class="stack" style="margin-top:14px">
+          <button class="btn" id="aud-fix">أعد بناء كل الأرقام وراجع</button>
+          <button class="btn ghost" id="aud-run">راجع دلوقتي</button>
+        </div>
+        <p class="small muted" style="margin:10px 2px">المراجعة دي بتشتغل لوحدها كل ساعة: بتقارن كل رصيد بكشف الحساب في كويك سيل، ولو لقت فرق بتعيد بناء الأرقام، ولو الفرق فضل بيوصلك إشعار.</p>
+
+        ${(d.history || []).length ? `<div class="section-title"><span>آخر مراجعات</span></div>
+          <div class="list">${d.history.map((h) => `<div class="list-item"><div class="grow"><div class="title">${esc(fmtDateTime(h.at))}</div>
+            <div class="sub">${h.source === "auto" ? "أوتوماتيك" : "من التطبيق"}${h.fixed ? " • اتعاد بناء الأرقام" : ""}</div></div>
+            <span class="tag ${h.ok ? "green" : "red"}">${h.ok ? "مطابق" : (h.bad || 0) + " فرق"}</span></div>`).join("")}</div>` : ""}`;
+      const busy = (b, t) => { b.disabled = true; b.textContent = t; };
+      document.getElementById("aud-run").onclick = (e) => { busy(e.target, "بنراجع…"); run(false); };
+      document.getElementById("aud-fix").onclick = (e) => { busy(e.target, "بنعيد بناء الأرقام…"); run(true); };
+    };
+    run(false);
+  }
+  function fmtDateTime(ts) {
+    return new Intl.DateTimeFormat("ar-EG-u-nu-latn", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Africa/Cairo" }).format(new Date(ts));
+  }
+
   async function viewSettings() {
     if (!isAdmin()) { location.hash = "#/"; return; }
     const main = shell({ title: "إعدادات التحليل", back: true }, loading);
@@ -2898,6 +3156,8 @@
     [/^#\/customers(?:\/([a-zA-Z]+))?$/, viewCustomers],
     [/^#\/alerts$/, viewAlerts],
     [/^#\/settings$/, viewSettings],
+    [/^#\/accounting$/, viewAccounting],
+    [/^#\/audit$/, viewAudit],
   ];
   function route(keepScroll) {
     if (!state.me) return;
@@ -2948,7 +3208,7 @@
     if (!state.me.active || !["admin", "manager", "sales"].includes(state.me.role)) { renderPending(); return; }
     if (/access_token|error_description/.test(location.hash)) history.replaceState(null, "", location.pathname + "#/");
     route();
-    setTimeout(maybeOfflinePack, 5000);
+    setTimeout(maybeOfflinePack, 2500);
   }
 
   window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); state.installPrompt = e; renderInstallCard(); });

@@ -1,5 +1,5 @@
 // مخزن د/محمد سلامه — Service Worker: تشغيل بدون إنترنت + الإشعارات
-const VERSION = "v2.7.0";
+const VERSION = "v2.9.0";
 const SHELL = `shell-${VERSION}`;
 const FILES = [
   "./", "./index.html", "./styles.css", "./app.js", "./config.js",
