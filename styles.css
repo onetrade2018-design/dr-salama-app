@@ -716,3 +716,26 @@ main.enter { animation: page-in .32s cubic-bezier(.2,.7,.2,1); }
 .aud-hero .meta b { color: #fff; }
 details.card summary { cursor: pointer; font-weight: 600; }
 .aud-okbox { background: rgba(46,125,50,.08); border-color: rgba(46,125,50,.25); color: #2E7D32; font-weight: 600; }
+
+/* ===== v3.0 مشاركة صورة / PDF ===== */
+button.mv { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line); font: inherit; text-align: right; cursor: pointer; }
+button.mv:last-child { border-bottom: 0; }
+button.mv:active { background: var(--blue-soft); }
+.sheet-wrap { position: fixed; inset: 0; z-index: 60; }
+.sheet-bg { position: absolute; inset: 0; background: rgba(8, 20, 40, .45); opacity: 0; transition: opacity .2s; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 86vh; overflow: auto; background: var(--card); color: var(--ink);
+  border-radius: 22px 22px 0 0; padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); box-shadow: 0 -10px 40px rgba(0,0,0,.25);
+  transform: translateY(100%); transition: transform .24s cubic-bezier(.2,.8,.2,1); }
+.sheet-wrap.on .sheet-bg { opacity: 1; }
+.sheet-wrap.on .sheet { transform: none; }
+.sheet::before { content: ""; display: block; width: 42px; height: 4px; border-radius: 2px; background: var(--line); margin: -4px auto 10px; }
+.sheet-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; font-size: 17px; }
+.sheet-h .icon-btn { color: var(--muted); font-size: 18px; }
+.sh-item { padding: 10px 0; border-top: 1px solid var(--line); }
+.sh-item:first-of-type { border-top: 0; }
+.sh-l { font-weight: 700; margin-bottom: 8px; display: flex; flex-direction: column; }
+.sh-l small { font-weight: 500; color: var(--muted); font-size: 12.5px; }
+.sh-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sh-btns .btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; }
+.sh-btns .btn svg { width: 22px; height: 22px; }
+.rc-amt { font-size: 34px; font-weight: 800; text-align: center; margin: 4px 0 12px; }

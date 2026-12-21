@@ -629,16 +629,392 @@
   }
 
   // ================= مشاركة كصورة (واتساب) =================
-  const shareBtn = `<button class="icon-btn share" id="share" aria-label="مشاركة كصورة" disabled>${I.share}</button>`;
-  function wireShare(fn) {
+  const shareBtn = `<button class="icon-btn share" id="share" aria-label="مشاركة صورة أو PDF" disabled>${I.share}</button>`;
+  // fn(fmt) — fmt = "img" أو "pdf". opts: { title, periods:[[key,label]], period, items:[{label, sub, run(fmt, period)}] }
+  function wireShare(fn, opts) {
     const b = document.getElementById("share");
     if (!b) return;
     b.disabled = false;
-    b.onclick = async () => {
-      if (b.dataset.busy) return;
-      b.dataset.busy = "1";
-      try { await fn(); } catch (e) { if (e && e.name !== "AbortError") toast("ماقدرتش أعمل الصورة: " + (e.message || e)); }
-      delete b.dataset.busy;
+    b.onclick = () => openShareSheet(opts && opts.items ? opts : { title: (opts && opts.title) || "مشاركة", items: [{ label: "", run: (fmt) => fn(fmt) }] });
+  }
+
+  // ================= تصدير صورة / PDF =================
+  function openSheet(html) {
+    closeSheet();
+    const w = document.createElement("div");
+    w.className = "sheet-wrap"; w.id = "sheet";
+    w.innerHTML = `<div class="sheet-bg"></div><div class="sheet" role="dialog">${html}</div>`;
+    document.body.appendChild(w);
+    requestAnimationFrame(() => w.classList.add("on"));
+    w.querySelector(".sheet-bg").onclick = closeSheet;
+    return w.querySelector(".sheet");
+  }
+  function closeSheet() { const w = document.getElementById("sheet"); if (w) w.remove(); }
+  window.addEventListener("hashchange", closeSheet);
+  const ICO_IMG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>';
+  const ICO_PDF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>';
+  function openShareSheet(o) {
+    let period = o.period, level = o.level || (o.levels ? sessionStorage.getItem(o.levelKey || "sh-level") || o.levels[0][0] : null);
+    const sh = openSheet(`
+      <div class="sheet-h"><b>${esc(o.title || "مشاركة")}</b><button class="icon-btn" data-x aria-label="قفل">✕</button></div>
+      ${o.periods ? `<div class="small muted" style="margin:2px 2px 6px">المدة</div><div class="chips" id="shp">${o.periods.map(([k, l]) => `<button class="chip ${k === period ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>` : ""}
+      ${o.levels ? `<div class="small muted" style="margin:2px 2px 6px">نوع الكشف</div><div class="chips" id="shl">${o.levels.map(([k, l, d]) => `<button class="chip ${k === level ? "on" : ""}" data-k="${k}">${l}</button>`).join("")}</div>
+        <p class="small muted" id="shld" style="margin:-4px 2px 8px">${esc((o.levels.find((x) => x[0] === level) || [])[2] || "")}</p>` : ""}
+      ${o.items.map((it, n) => `<div class="sh-item">${it.label ? `<div class="sh-l">${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ""}</div>` : ""}
+        <div class="sh-btns"><button class="btn soft" data-n="${n}" data-f="img">${ICO_IMG}<span>صورة</span></button><button class="btn soft" data-n="${n}" data-f="pdf">${ICO_PDF}<span>PDF</span></button></div></div>`).join("")}
+      <p class="small muted center" style="margin:10px 0 2px">بتتبعت على واتساب أو أي برنامج، أو بتتحفظ على الموبايل</p>`);
+    sh.querySelector("[data-x]").onclick = closeSheet;
+    const ch = sh.querySelector("#shp");
+    if (ch) ch.onclick = (e) => { const b = e.target.closest(".chip"); if (!b) return; period = b.dataset.k; ch.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === b)); };
+    const lv = sh.querySelector("#shl");
+    if (lv) lv.onclick = (e) => {
+      const b = e.target.closest(".chip"); if (!b) return;
+      level = b.dataset.k; try { sessionStorage.setItem(o.levelKey || "sh-level", level); } catch (er) { /* */ }
+      lv.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === b));
+      sh.querySelector("#shld").textContent = (o.levels.find((x) => x[0] === level) || [])[2] || "";
+    };
+    sh.querySelectorAll("[data-f]").forEach((b) => b.onclick = async () => {
+      if (sh.dataset.busy) return;
+      sh.dataset.busy = "1";
+      const lbl = b.querySelector("span"), old = lbl.textContent;
+      lbl.textContent = "بنجهز…"; b.disabled = true;
+      try { await o.items[Number(b.dataset.n)].run(b.dataset.f, period, level, (t) => (lbl.textContent = t)); closeSheet(); }
+      catch (e) { if (e && e.name !== "AbortError") toast("ماقدرتش أعمل الملف: " + (e.message || e)); else closeSheet(); }
+      lbl.textContent = old; b.disabled = false; delete sh.dataset.busy;
+    });
+  }
+
+  // يبعت الصفحات: صور (كل صفحة صورة) أو ملف PDF واحد
+  async function deliverPages(pages, name, title, fmt) {
+    let files;
+    if (fmt === "pdf") {
+      files = [new File([buildPdf(pages)], name + ".pdf", { type: "application/pdf" })];
+    } else {
+      files = await Promise.all(pages.map(async (cv, i) => {
+        const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+        return new File([blob], name + (pages.length > 1 ? "-" + (i + 1) : "") + ".png", { type: "image/png" });
+      }));
+    }
+    if (navigator.canShare && navigator.canShare({ files })) {
+      await navigator.share({ files, title });
+      return;
+    }
+    files.forEach((f, i) => setTimeout(() => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(f); a.download = f.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+    }, i * 400));
+    toast(fmt === "pdf" ? "ملف PDF اتحفظ على الجهاز" : "الصورة اتحفظت — ابعتها من الصور على واتساب");
+  }
+
+  // PDF بسيط: كل صفحة صورة JPEG (العربي بيفضل مظبوط 100%)
+  function buildPdf(pages) {
+    const enc = new TextEncoder(), parts = [], offs = [];
+    let len = 0;
+    const push = (x) => { const b = typeof x === "string" ? enc.encode(x) : x; parts.push(b); len += b.length; };
+    const obj = (n, body) => { offs[n] = len; push(`${n} 0 obj\n`); body(); push("\nendobj\n"); };
+    push("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    const n = pages.length, kids = [];
+    for (let i = 0; i < n; i++) kids.push(`${3 + i * 3} 0 R`);
+    obj(1, () => push("<< /Type /Catalog /Pages 2 0 R >>"));
+    obj(2, () => push(`<< /Type /Pages /Count ${n} /Kids [${kids.join(" ")}] >>`));
+    pages.forEach((cv, i) => {
+      const pw = 595.28, ph = +(595.28 * cv.height / cv.width).toFixed(2);
+      const b64 = cv.toDataURL("image/jpeg", 0.9).split(",")[1], bin = atob(b64), img = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) img[k] = bin.charCodeAt(k);
+      const pn = 3 + i * 3, cn = pn + 1, im = pn + 2;
+      const content = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+      obj(pn, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${cn} 0 R >>`));
+      obj(cn, () => push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`));
+      obj(im, () => { push(`<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`); push(img); push("\nendstream"); });
+    });
+    const total = 3 + n * 3, xref = len;
+    let t = `xref\n0 ${total}\n0000000000 65535 f \n`;
+    for (let i = 1; i < total; i++) t += String(offs[i]).padStart(10, "0") + " 00000 n \n";
+    push(t + `trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+    return new Blob(parts, { type: "application/pdf" });
+  }
+
+  // مستند رسمي (فاتورة / سند / كشف حساب / كارت صنف) مقسم على صفحات A4
+  // doc: { title, no, date, party:{label,name,code}, info:[[l,v]], hero:{label,value,color,note}, cols:[{h,w,num,color}], rows:[{cells:[], bold, shade, colors:[]}],
+  //        totals:[[l,v,{bold,color}]], note, short (نص صفحة للسندات), file }
+  async function renderDoc(doc) {
+    const F = '"Plex Arabic", "Noto Sans Arabic", Tahoma, sans-serif';
+    try { await Promise.all([document.fonts.load(`700 40px ${F}`), document.fonts.load(`400 30px ${F}`), document.fonts.load(`600 30px ${F}`)]); } catch (e) { /* */ }
+    const logo = await loadLogo();
+    const W = 1240, M = 64, ROW = 52, HEAD = 58;
+    let H = doc.short ? 1100 : 1754;
+    const pages = [];
+    let x, cv, y;
+    const font = (w, sz) => (x.font = `${w} ${sz}px ${F}`);
+    const rr = (X, Y, w, h, r) => { x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); };
+    const fit = (t, maxW) => { t = String(t == null ? "" : t); if (x.measureText(t).width <= maxW) return t; while (t.length > 1 && x.measureText(t + "…").width > maxW) t = t.slice(0, -1); return t + "…"; };
+    const txt = (t, X, Y, align, color, ltr) => { x.fillStyle = color; x.textAlign = align; x.direction = ltr ? "ltr" : "rtl"; x.fillText(ltr ? "\u2066" + t + "\u2069" : noLig(t), X, Y); x.direction = "rtl"; };
+    const newPage = (first) => {
+      cv = document.createElement("canvas"); cv.width = W; cv.height = H; x = cv.getContext("2d"); x.direction = "rtl";
+      x.fillStyle = "#FFFFFF"; x.fillRect(0, 0, W, H);
+      const hh = first ? 210 : 120;
+      const g = x.createLinearGradient(W, 0, 0, hh); g.addColorStop(0, "#1D4E86"); g.addColorStop(0.55, "#12345C"); g.addColorStop(1, "#0B2140");
+      x.fillStyle = g; x.fillRect(0, 0, W, hh);
+      const og = x.createLinearGradient(W, 0, 0, 0); og.addColorStop(0, "#F57C00"); og.addColorStop(0.6, "#FFB04D"); og.addColorStop(1, "rgba(255,176,77,0)");
+      x.fillStyle = og; x.fillRect(0, hh - 6, W, 6);
+      if (first) {
+        if (logo) { x.save(); rr(W - M - 96, 46, 96, 96, 22); x.clip(); x.drawImage(logo, W - M - 96, 46, 96, 96); x.restore(); }
+        font(700, 30); txt("مخزن د/محمد سلامه", W - M - 120, 82, "right", "#FFA347");
+        font(700, 50); txt(fit(doc.title, 640), W - M - 120, 146, "right", "#FFFFFF");
+        if (doc.no) { font(600, 28); txt("رقم", M + 230, 82, "right", "rgba(255,255,255,.7)"); font(700, 44); txt(String(doc.no), M, 140, "left", "#FFFFFF", true); }
+        if (doc.date) { font(600, 26); txt(fmtDate(doc.date), M, 186, "left", "rgba(255,255,255,.75)", true); }
+      } else {
+        font(700, 34); txt(fit(doc.title + (doc.no ? " " + doc.no : ""), W - 2 * M - 300), W - M, 72, "right", "#FFFFFF");
+        font(600, 24); txt("مخزن د/محمد سلامه", M, 72, "left", "#FFA347");
+      }
+      y = hh + 34;
+      pages.push(cv);
+    };
+    const footer = (i, n) => {
+      const c = pages[i].getContext("2d");
+      x = c;
+      x.fillStyle = "#E3E9F1"; x.fillRect(M, H - 76, W - 2 * M, 2);
+      const stamp = `${fmtDate(cairoToday())} ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }).format(new Date())}`;
+      font(400, 22); txt(`اتعمل من تطبيق مخزن د/محمد سلامه • ${stamp}`, W - M, H - 38, "right", "#8A97A8");
+      if (n > 1) txt(`صفحة ${i + 1} من ${n}`, M, H - 38, "left", "#8A97A8");
+    };
+    newPage(true);
+    // بيانات الطرف والمستند
+    const info = doc.info || [];
+    if (doc.party || info.length) {
+      const ih = 40 + (doc.party ? 92 : 0) + Math.ceil(info.length / 2) * 50;
+      x.fillStyle = "#F4F7FB"; rr(M, y, W - 2 * M, ih, 22); x.fill();
+      let iy = y + 30;
+      if (doc.party) {
+        font(600, 24); txt(doc.party.label || "", W - M - 32, iy + 18, "right", "#687586");
+        font(700, 38); txt(fit(doc.party.name, W - 2 * M - 300), W - M - 32, iy + 66, "right", "#0B2140");
+        if (doc.party.code) { font(600, 24); txt("كود", M + 150, iy + 18, "right", "#687586"); font(700, 32); txt(String(doc.party.code), M + 32, iy + 66, "left", "#1F2A37", true); }
+        iy += 92;
+      }
+      info.forEach(([l, v], i) => {
+        const colR = i % 2 === 0 ? W - M - 32 : W / 2 - 16, rowY = iy + Math.floor(i / 2) * 50 + 30;
+        font(600, 24); txt(l + ":", colR, rowY, "right", "#687586");
+        const lw = x.measureText(noLig(l + ":")).width + 12;
+        font(700, 26); txt(fit(v, W / 2 - 120 - lw), colR - lw, rowY, "right", "#1F2A37");
+      });
+      y += ih + 28;
+    }
+    if (doc.hero) {
+      const hh = 150;
+      x.strokeStyle = "#E3E9F1"; x.lineWidth = 2; rr(M, y, W - 2 * M, hh, 22); x.stroke();
+      x.fillStyle = "#F57C00"; rr(W - M - 8, y + 30, 8, hh - 60, 4); x.fill();
+      font(600, 28); txt(doc.hero.label, W - M - 36, y + 56, "right", "#687586");
+      font(700, 64); txt(doc.hero.value, W - M - 36, y + 124, "right", doc.hero.color || "#0B2140", true);
+      if (doc.hero.note) { font(600, 26); txt(fit(doc.hero.note, 520), M + 32, y + 120, "left", doc.hero.noteColor || "#687586"); }
+      y += hh + 28;
+    }
+    // الجدول
+    const cols = doc.cols || [], rows = doc.rows || [];
+    const tw = W - 2 * M, xs = [];
+    let cx = W - M;
+    cols.forEach((c) => { const w = c.w * tw; xs.push([cx - w, cx, w]); cx -= w; });
+    const tableHead = () => {
+      x.fillStyle = "#0B2140"; rr(M, y, tw, HEAD, 14); x.fill();
+      font(700, 24);
+      cols.forEach((c, i) => { const [a, b] = xs[i]; c.num ? txt(c.h, a + 16, y + 38, "left", "#FFFFFF") : txt(c.h, b - 16, y + 38, "right", "#FFFFFF"); });
+      y += HEAD;
+    };
+    const totalsH = (doc.totals || []).length * 54 + (doc.totals && doc.totals.length ? 40 : 0) + (doc.note ? 70 : 0);
+    if (cols.length) {
+      tableHead();
+      let zebra = 0;
+      rows.forEach((r, ri) => {
+        if (r.sub) {                           // سطر صنف تحت الفاتورة (الكشف التفصيلي)
+          const SH = 40;
+          if (y + SH > H - 110) { newPage(false); tableHead(); }
+          x.fillStyle = "#FBFCFE"; x.fillRect(M, y, tw, SH);
+          const [a1, b1] = xs[1] || [M, W - M], a3 = (xs[3] || xs[xs.length - 1])[0];
+          font(500, 21);
+          const det = String(r.sub.detail || "");
+          const dw = x.measureText(det).width;
+          txt(det, a3 + 16, y + 27, "left", r.sub.color || "#5B6878", true);
+          txt("• " + fit(r.sub.name, b1 - 40 - (a3 + 40 + dw)), b1 - 40, y + 27, "right", r.sub.color || "#5B6878");
+          x.fillStyle = "#EEF2F7"; x.fillRect(b1 - 30, y + SH - 1, b1 - 30 - (a3 + 10) > 0 ? -(b1 - 30 - (a3 + 10)) : 0, 1);
+          y += SH;
+          return;
+        }
+        zebra++;
+        if (y + ROW > H - 110) { newPage(false); tableHead(); }
+        if (r.shade || zebra % 2 === 0) { x.fillStyle = r.shade ? "#FFF4E6" : "#F7F9FC"; x.fillRect(M, y, tw, ROW); }
+        cols.forEach((c, i) => {
+          const [a, b, w] = xs[i], v = r.cells[i];
+          if (v == null || v === "") return;
+          font(r.bold ? 700 : (c.num ? 600 : 500), c.num ? 25 : 24);
+          const col = (r.colors && r.colors[i]) || c.color || "#1F2A37";
+          if (c.num) txt(fit(String(v), w - 24), a + 16, y + 34, "left", col, true);
+          else txt(fit(String(v), w - 28), b - 16, y + 34, "right", col);
+        });
+        x.fillStyle = "#E3E9F1"; x.fillRect(M, y + ROW - 1, tw, 1);
+        y += ROW;
+      });
+      if (!rows.length) { font(500, 26); txt(doc.empty || "مفيش حركات", W / 2, y + 50, "center", "#8A97A8"); y += 80; }
+      y += 24;
+    }
+    // الإجماليات
+    if ((doc.totals || []).length || doc.note) {
+      if (y + totalsH > H - 100) newPage(false);
+      if ((doc.totals || []).length) {
+        const bw = 560, bh = doc.totals.length * 54 + 24;
+        x.fillStyle = "#F4F7FB"; rr(M, y, bw, bh, 18); x.fill();
+        doc.totals.forEach(([l, v, o], i) => {
+          o = o || {}; const ty = y + 50 + i * 54;
+          if (i && o.bold) { x.fillStyle = "#D5DEE9"; x.fillRect(M + 24, ty - 36, bw - 48, 2); }
+          font(o.bold ? 700 : 600, o.bold ? 28 : 25); txt(l, M + bw - 28, ty, "right", o.bold ? "#0B2140" : "#687586");
+          font(700, o.bold ? 32 : 27); txt(v, M + 28, ty, "left", o.color || "#1F2A37", true);
+        });
+        y += bh + 24;
+      }
+      if (doc.note) { font(500, 24); txt(fit(doc.note, W - 2 * M), W - M, y + 30, "right", "#687586"); y += 60; }
+    }
+    if (doc.short && pages.length === 1) {          // السند: الصفحة على قد المحتوى
+      const nh = Math.min(H, Math.max(640, y + 110));
+      const c2 = document.createElement("canvas"); c2.width = W; c2.height = nh;
+      c2.getContext("2d").drawImage(pages[0], 0, 0);
+      pages[0] = c2; H = nh;
+    }
+    pages.forEach((_, i) => footer(i, pages.length));
+    return pages;
+  }
+  async function exportDoc(doc, fmt) {
+    const pages = await renderDoc(doc);
+    await deliverPages(pages, doc.file || "document", doc.title, fmt);
+  }
+
+  // ---------- المستندات ----------
+  function invoiceDoc(type, v, showCost) {
+    const lines = v.lines || [];
+    const totQ = lines.reduce((a, l) => a + (Number(l.qty) || 0), 0);
+    const g = Number(v.gross), t = Number(v.total), disc = g > 0 && g - t >= 0.5;
+    const cols = showCost
+      ? [{ h: "م", w: 0.06, num: true }, { h: "الصنف", w: 0.5 }, { h: "الكمية", w: 0.12, num: true }, { h: "السعر", w: 0.14, num: true }, { h: "الإجمالي", w: 0.18, num: true }]
+      : [{ h: "م", w: 0.08, num: true }, { h: "الصنف", w: 0.72 }, { h: "الكمية", w: 0.2, num: true }];
+    return {
+      title: INV[type] || "فاتورة", no: v.no, date: v.date, file: (type.startsWith("purchase") ? "purchase-" : "invoice-") + v.no,
+      party: { label: type.startsWith("purchase") ? "المورد" : "العميل", name: v.party, code: v.party_code },
+      info: [["التاريخ", fmtDate(v.date)], v.pay ? ["طريقة الدفع", v.pay === "Credit" ? "آجل" : "نقدي"] : null, v.store ? ["المخزن", v.store] : null, ["عدد الأصناف", String(lines.length)]].filter(Boolean),
+      cols,
+      rows: lines.map((l, i) => ({ cells: showCost ? [i + 1, l.name, qty(l.qty), qty(l.price), money(l.total)] : [i + 1, l.name, qty(l.qty)] })),
+      totals: showCost ? [["إجمالي الكمية", qty(totQ)], ...(disc ? [["قبل الخصم", money(g)], ["الخصم", money(g - t), { color: "#C62828" }]] : []), [disc ? "الصافي" : "الإجمالي", money(t), { bold: true, color: "#E2580C" }]]
+        : [["إجمالي الكمية", qty(totQ), { bold: true }]],
+    };
+  }
+  function statementDoc(p, period) {
+    const all = (p.statement || []).slice().reverse();   // من الأقدم للأحدث
+    const linked = p.is_customer && p.is_supplier;
+    const from = period && period !== "all" ? addDays(cairoToday(), -Number(period)) : null;
+    let opening = 0, rows = all;
+    if (from) {
+      const before = all.filter((m) => String(m.d).slice(0, 10) < from);
+      opening = before.length ? Number(before[before.length - 1].bal) || 0 : 0;
+      rows = all.filter((m) => String(m.d).slice(0, 10) >= from);
+    }
+    const bi = balInfo(p.balance);
+    const deb = rows.reduce((a, m) => a + (Number(m.debit) || 0), 0), cre = rows.reduce((a, m) => a + (Number(m.credit) || 0), 0);
+    const balTxt = (b) => { const i = balInfo(b); return i.cls === "zero" ? "0" : i.text + (i.cls === "owe" ? " عليه" : " له"); };
+    const out = [];
+    if (from) out.push({ cells: [fmtDate(from), "رصيد سابق", "", "", balTxt(opening)], bold: true, shade: true });
+    rows.forEach((m) => {
+      let inv = null;
+      if (m.ref && m.kind === "فاتورة") inv = m.side === "s" ? "purchase" : "sale";
+      else if (m.ref && m.kind === "مرتجع") inv = m.side === "s" ? "purchase_return" : "sale_return";
+      out.push({
+        cells: [fmtDate(m.d), `${m.kind || "حركة"}${m.ref ? " #" + m.ref : m.no ? " #" + m.no : ""}${linked ? (m.side === "s" ? " (كمورد)" : " (كعميل)") : ""}${m.descr ? " — " + m.descr : ""}`,
+                m.debit > 0 ? money(m.debit) : "", m.credit > 0 ? money(m.credit) : "", balTxt(m.bal)],
+        colors: [null, null, "#D9480F", "#2E7D32", null],
+        inv: inv ? { type: inv, no: m.ref } : null,
+      });
+    });
+    const plabel = { 30: "آخر شهر", 90: "آخر 3 شهور", 365: "آخر سنة" }[period] || "من أول التعامل";
+    return {
+      title: "كشف حساب", date: cairoToday(), file: "statement-" + (p.customer_code || p.supplier_code || "x"),
+      party: { label: linked ? "العميل / المورد" : p.is_supplier ? "المورد" : "العميل", name: p.name, code: [p.customer_code, p.supplier_code].filter(Boolean).join(" / ") },
+      info: [["المدة", plabel + (from ? ` (من ${fmtDate(from)})` : "")], ["عدد الحركات", String(rows.length)], p.phone ? ["الموبايل", p.phone] : null].filter(Boolean),
+      cols: [{ h: "التاريخ", w: 0.165, num: true }, { h: "البيان", w: 0.385 }, { h: "مدين (+)", w: 0.135, num: true }, { h: "دائن (−)", w: 0.135, num: true }, { h: "الرصيد", w: 0.18, num: true }],
+      rows: out,
+      totals: [...(from ? [["رصيد سابق", balTxt(opening)]] : []), ["إجمالي المدين", money(deb), { color: "#D9480F" }], ["إجمالي الدائن", money(cre), { color: "#2E7D32" }],
+               [bi.cls === "zero" ? "الرصيد الحالي" : bi.cls === "owe" ? "الرصيد الحالي (عليه)" : "الرصيد الحالي (له)", bi.cls === "zero" ? "خالص" : bi.text, { bold: true, color: bi.cls === "owe" ? "#E2580C" : "#1E7FD8" }]],
+    };
+  }
+  // الكشف التفصيلي: بنجيب أصناف كل فاتورة (ومن غير نت من اللي محفوظ)
+  async function addInvoiceLines(doc, prog) {
+    const want = doc.rows.filter((r) => r.inv);
+    if (!want.length) return;
+    if (state.me.role === "sales") want.forEach((r) => { if (r.inv.type.startsWith("purchase")) r.inv = null; });
+    const list = want.filter((r) => r.inv);
+    let done = 0, i = 0, missing = 0;
+    const got = new Map();
+    const worker = async () => {
+      while (i < list.length) {
+        const r = list[i++];
+        try { got.set(r, (await call("invoice_detail", { p_type: r.inv.type, p_no: r.inv.no }, { swr: true })).data); }
+        catch (e) { missing++; }
+        done++; if (prog) prog(`بنجيب الفواتير ${done}/${list.length}`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, list.length) }, worker));
+    const rows = [];
+    doc.rows.forEach((r) => {
+      rows.push(r);
+      const v = got.get(r);
+      if (!v) return;
+      r.bold = true;
+      (v.lines || []).forEach((l) => rows.push({ sub: { name: l.name, detail: `${qty(l.qty)} × ${qty(l.price)} = ${money(l.total)}` } }));
+      const g = Number(v.gross), t = Number(v.total);
+      if (g > 0 && g - t >= 0.5) rows.push({ sub: { name: "خصم", detail: "−" + money(g - t), color: "#C62828" } });
+    });
+    doc.rows = rows;
+    doc.info = (doc.info || []).concat([["النوع", "تفصيلي بالأصناف"]]);
+    if (missing) doc.note = `${missing} فاتورة ما ظهرتش أصنافها (مش محفوظة أو على مخزن تاني)`;
+  }
+  function receiptDoc(p, m) {
+    const sup = m.side === "s", amt = m.credit > 0 ? m.credit : m.debit;
+    const paidToSup = sup && m.debit > 0, fromCust = !sup && m.credit > 0;
+    const bi = balInfo(m.bal);
+    return {
+      title: "سند " + (m.kind || "حركة"), no: m.no || m.ref, date: m.d, short: true, file: "receipt-" + (m.no || fmtDate(m.d).replace(/\//g, "-")),
+      party: { label: m.side === "s" ? "المورد" : "العميل", name: p.name, code: m.side === "s" ? p.supplier_code : p.customer_code },
+      info: [["التاريخ", fmtDate(m.d)], m.descr ? ["البيان", m.descr] : null].filter(Boolean),
+      hero: { label: paidToSup ? "مبلغ اتدفع للمورد" : fromCust ? "مبلغ مستلم من العميل" : "المبلغ", value: money(amt), color: fromCust || paidToSup ? "#2E7D32" : "#E2580C",
+              note: `الرصيد بعدها: ${bi.cls === "zero" ? "خالص" : bi.text + " " + bi.label}` },
+    };
+  }
+  function itemDoc(v, days, showPrice, level) {
+    const moves = (v.moves || []).slice().reverse();
+    const out = [{ cells: [fmtDate(v.from), "رصيد أول المدة", "", "", qty(v.opening)], bold: true, shade: true }];
+    let tin = 0, tout = 0;
+    if (level === "brief") {
+      // شهر في سطر
+      const mon = new Map();
+      moves.forEach((m) => {
+        const k = String(m.d).slice(0, 7), q = Number(m.qty) || 0;
+        const o = mon.get(k) || { in: 0, out: 0, n: 0, bal: 0 };
+        if (q >= 0) o.in += q; else o.out += -q;
+        o.n++; o.bal = m.bal; mon.set(k, o);
+        if (q >= 0) tin += q; else tout += -q;
+      });
+      mon.forEach((o, k) => out.push({ cells: [k.slice(5) + "/" + k.slice(0, 4), `${monthLong(k)} — ${o.n} حركة`, o.in ? qty(o.in) : "", o.out ? qty(o.out) : "", qty(o.bal)],
+                                        colors: [null, null, "#2E7D32", "#D9480F", null] }));
+    } else moves.forEach((m) => {
+      const q = Number(m.qty) || 0;
+      if (q >= 0) tin += q; else tout += -q;
+      out.push({ cells: [fmtDate(m.d), `${MOVE[m.type] || m.type}${m.doc ? " #" + m.doc : ""}${m.party ? " — " + m.party : ""}${showPrice && m.price != null && m.type !== "adjust" ? " • بسعر " + qty(m.price) : ""}`, q >= 0 ? qty(q) : "", q < 0 ? qty(-q) : "", qty(m.bal)],
+                 colors: [null, null, "#2E7D32", "#D9480F", null] });
+    });
+    const plabel = { 90: "آخر 3 شهور", 365: "آخر سنة" }[days] || "من الأول";
+    return {
+      title: "كارت صنف", date: cairoToday(), file: "item-" + v.code,
+      party: { label: "الصنف", name: v.name, code: v.code },
+      info: [["الرصيد الحالي", `${qty(v.stock)} ${v.unit || ""}`], ["المدة", plabel], ["النوع", level === "brief" ? "مختصر (شهر في سطر)" : "تفصيلي (كل حركة)"], v.subgroup ? ["المجموعة", v.subgroup] : null, showPrice && v.price ? ["سعر البيع", qty(v.price)] : null].filter(Boolean),
+      cols: [{ h: "التاريخ", w: 0.165, num: true }, { h: "الحركة", w: 0.455 }, { h: "وارد", w: 0.12, num: true }, { h: "صادر", w: 0.12, num: true }, { h: "الرصيد", w: 0.14, num: true }],
+      rows: out,
+      totals: [["إجمالي الوارد", qty(tin), { color: "#2E7D32" }], ["إجمالي الصادر", qty(tout), { color: "#D9480F" }], ["الرصيد الحالي", `${qty(v.stock)}`, { bold: true, color: "#0B2140" }]],
     };
   }
   let logoImg = null;
@@ -721,27 +1097,17 @@
     });
     const now = new Date(), stamp = `${fmtDate(cairoToday())} ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }).format(now)}`;
     font(400, 26); txt(`اتعمل من تطبيق مخزن د/محمد سلامه • ${stamp}`, W / 2, H - 50, "center", "#8A97A8");
-    const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
-    const file = new File([blob], (spec.file || "report") + ".png", { type: "image/png" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: spec.title });
-    } else {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = file.name;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      toast("الصورة اتحفظت — ابعتها من الصور على واتساب");
-    }
+    await deliverPages([cv], spec.file || "report", spec.title, spec.fmt || "img");
     return cv;
   }
   const pctTxt = (c, p) => { c = Number(c) || 0; p = Number(p) || 0; if (!p) return c ? "جديد" : ""; const v = Math.round((c - p) / p * 100); return v === 0 ? "زي اللي فات" : `${v > 0 ? "▲" : "▼"} ${Math.abs(v)}%`; };
   const pctCol = (c, p) => ((Number(c) || 0) >= (Number(p) || 0) ? "#2E7D32" : "#C62828");
-  function shareDaily(d, date) {
+  function shareDaily(d, date, fmt) {
     const t = d.totals || {};
     const sales = (d.sales || []).slice().sort((a, b) => (b.total || 0) - (a.total || 0)).slice(0, 6);
     const cols = (d.collections || []).slice().sort((a, b) => (b.amount || 0) - (a.amount || 0)).slice(0, 5);
     return shareImage({
-      title: "التقرير اليومي", sub: dayName(date), file: "daily-" + date,
+      title: "التقرير اليومي", sub: dayName(date), file: "daily-" + date, fmt,
       hero: { label: "المبيعات", value: money(t.sales), color: "#E2580C", note: `${t.sales_count || 0} فاتورة • آجل ${money(t.sales_credit)}` },
       kpis: [
         { l: "التحصيلات من العملاء", v: money(t.collections), c: "#2E7D32", s: `${t.collections_count || 0} سند` },
@@ -755,13 +1121,13 @@
       ],
     });
   }
-  function sharePeriod(w, isWeek, label, prevLabel) {
+  function sharePeriod(w, isWeek, label, prevLabel, fmt) {
     const t = w.totals || {}, pv = w.prev || {};
     const ps = ["sales", "collections"].filter((k) => Number(pv[k]) > 0).map((k) => ((Number(t[k]) || 0) - Number(pv[k])) / Number(pv[k]) * 100);
     const avg = ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : 0;
     const lv = LV[lvOf(avg)];
     return shareImage({
-      title: isWeek ? "التقرير الأسبوعي" : "التقرير الشهري", sub: label, file: (isWeek ? "week-" : "month-") + (w.prev_end || ""),
+      title: isWeek ? "التقرير الأسبوعي" : "التقرير الشهري", sub: label, file: (isWeek ? "week-" : "month-") + (w.prev_end || ""), fmt,
       badge: ps.length ? { text: lv.t, num: signPct(avg), color: lv.c } : null,
       hero: { label: "المبيعات", value: money(t.sales), color: "#E2580C", note: `${prevLabel}: ${money(pv.sales)}  ${pctTxt(t.sales, pv.sales)}`, noteColor: pctCol(t.sales, pv.sales) },
       kpis: [
@@ -776,7 +1142,7 @@
       ],
     });
   }
-  async function shareParty(p, key) {
+  async function shareParty(p, key, fmt) {
     let an = null;
     try { an = (await call("party_analysis", { p_key: key }, { swr: true })).data; } catch (e) { /* */ }
     const c = an && an.customer, bi = balInfo(p.balance);
@@ -789,7 +1155,7 @@
     const st = (p.statement || []).slice(0, 7);
     return shareImage({
       title: p.name, sub: [p.customer_code ? `كود عميل ${p.customer_code}` : "", p.supplier_code ? `كود مورد ${p.supplier_code}` : ""].filter(Boolean).join(" • ") || "كشف حساب",
-      file: "account-" + (p.customer_code || p.supplier_code || "x"),
+      file: "account-" + (p.customer_code || p.supplier_code || "x"), fmt,
       badge: hs ? { text: `صحة العميل: ${hs.label}`, num: String(hs.sc), color: hs.color } : null,
       hero: { label: bi.cls === "zero" ? "الحساب" : bi.label, value: bi.cls === "zero" ? "خالص" : bi.text, color: bi.cls === "owe" ? "#E2580C" : "#1E7FD8", note: p.last_date ? `آخر حركة ${fmtDate(p.last_date)}` : "" },
       kpis,
@@ -987,6 +1353,7 @@
     const kind = p.is_customer && p.is_supplier ? "عميل ومورد" : p.is_supplier ? "مورد" : "عميل";
     const bi = balInfo(p.balance);
     const st = p.statement || [];
+    st.forEach((m, i) => (m._i = i));
     const linked = p.is_customer && p.is_supplier;
     main.innerHTML = `
       ${staleNote(r)}
@@ -1013,7 +1380,19 @@
       <div class="list" id="stmt"></div>
       <div class="more" id="more"></div>`;
     renderPartyAnalysis(document.getElementById("pana"), key);
-    wireShare(() => shareParty(p, key));
+    wireShare(null, {
+      title: "مشاركة — " + p.name,
+      periods: [["30", "آخر شهر"], ["90", "3 شهور"], ["365", "سنة"], ["all", "من الأول"]], period: "90",
+      levels: [["brief", "مختصر", "كل فاتورة أو سداد في سطر واحد بالمبلغ والرصيد"], ["full", "تفصيلي", "زي المختصر، وتحت كل فاتورة أصنافها: الكمية والسعر والإجمالي"]], levelKey: "lv-stmt",
+      items: [
+        { label: "كشف الحساب", sub: "بكل الحركات والرصيد", run: async (fmt, per, lvl, prog) => {
+          const doc = statementDoc(p, per);
+          if (lvl === "full") await addInvoiceLines(doc, prog);
+          await exportDoc(doc, fmt);
+        } },
+        { label: "ملخص الحساب", sub: "الرصيد وآخر الحركات", run: (fmt) => shareParty(p, key, fmt) },
+      ],
+    });
     const PAGE = 60;
     let shown = 0;
     const stmt = document.getElementById("stmt");
@@ -1027,6 +1406,27 @@
     };
     if (!st.length) stmt.outerHTML = empty("مفيش حركات");
     else drawMore();
+    if (st.length) stmt.onclick = (e) => {
+      const b = e.target.closest(".rc"); if (!b) return;
+      const m = st[Number(b.dataset.i)]; if (!m) return;
+      const amt = m.credit > 0 ? m.credit : m.debit;
+      const sh = openSheet(`
+        <div class="sheet-h"><b>سند ${esc(m.kind || "حركة")}${m.no ? ` <span class="num muted">#${esc(m.no)}</span>` : ""}</b><button class="icon-btn" data-x aria-label="قفل">✕</button></div>
+        <div class="rc-amt num ${m.credit > 0 ? "plus" : "minus"}">${money(amt)}</div>
+        <div class="kvs">
+          <div class="kv"><span>${m.side === "s" ? "المورد" : "العميل"}</span><b>${esc(p.name)}</b></div>
+          <div class="kv"><span>التاريخ</span><b class="num">${fmtDate(m.d)}</b></div>
+          ${m.descr ? `<div class="kv"><span>البيان</span><b>${esc(m.descr)}</b></div>` : ""}
+          <div class="kv"><span>الرصيد بعدها</span><b>${balHtml(m.bal)}</b></div>
+        </div>
+        <div class="sh-btns" style="margin-top:14px"><button class="btn soft" data-f="img">${ICO_IMG}<span>صورة</span></button><button class="btn soft" data-f="pdf">${ICO_PDF}<span>PDF</span></button></div>`);
+      sh.querySelector("[data-x]").onclick = closeSheet;
+      sh.querySelectorAll("[data-f]").forEach((bt) => bt.onclick = async () => {
+        bt.disabled = true;
+        try { await exportDoc(receiptDoc(p, m), bt.dataset.f); closeSheet(); }
+        catch (err) { if (err && err.name !== "AbortError") toast("ماقدرتش أعمل الملف: " + (err.message || err)); bt.disabled = false; }
+      });
+    };
   }
 
   function stmtRow(m, linked) {
@@ -1039,9 +1439,9 @@
     const inner = `
       <div class="t">${esc(m.kind || "حركة")}${m.ref ? ` <span class="num muted">#${esc(m.ref)}</span>` : ""} ${sideTag}</div>
       <div class="amt">${amt}</div>
-      <div class="d">${fmtDate(m.d)}${m.descr ? " • " + esc(m.descr) : ""}${type ? " • اضغط للتفاصيل" : ""}</div>
+      <div class="d">${fmtDate(m.d)}${m.descr ? " • " + esc(m.descr) : ""}${type ? " • اضغط للتفاصيل" : " • اضغط للسند"}</div>
       <div class="run">الرصيد <span class="num">${bi.text}</span> ${bi.cls === "zero" ? "" : bi.label}</div>`;
-    return type ? `<a class="mv" href="#/invoice/${type}/${encodeURIComponent(m.ref)}">${inner}</a>` : `<div class="mv">${inner}</div>`;
+    return type ? `<a class="mv" href="#/invoice/${type}/${encodeURIComponent(m.ref)}">${inner}</a>` : `<button type="button" class="mv rc" data-i="${m._i}">${inner}</button>`;
   }
 
 
@@ -1217,7 +1617,7 @@
 
   // ================= الفاتورة =================
   async function viewInvoice(type, no) {
-    const main = shell({ title: `${INV[type] || "فاتورة"} ${no}`, back: true }, loadingHero);
+    const main = shell({ title: `${INV[type] || "فاتورة"} ${no}`, back: true, actions: shareBtn }, loadingHero);
     let r;
     try { r = await call("invoice_detail", { p_type: type, p_no: no }, { swr: true }); }
     catch (e) { main.innerHTML = errBox(e); return; }
@@ -1253,6 +1653,7 @@
           ${showCost ? `<tfoot>${discRows(v, 2)}<tr><td>${discRows(v, 2) ? "الصافي" : "الإجمالي"}</td><td class="n">${qty((v.lines || []).reduce((a, l) => a + (Number(l.qty) || 0), 0))}</td><td></td><td class="n">${money(v.total)}</td></tr></tfoot>` : ""}
         </table>
       </div>`;
+    wireShare((fmt) => exportDoc(invoiceDoc(type, v, showCost), fmt), { title: `مشاركة ${INV[type] || "الفاتورة"} ${v.no}` });
     document.getElementById("openparty").onclick = async () => {
       try {
         const res = await call("search_parties", { p_q: v.party_code || v.party, p_limit: 20 });
@@ -1313,7 +1714,7 @@
   }
 
   async function viewItem(code) {
-    const main = shell({ title: "كارت صنف", back: true }, loadingHero);
+    const main = shell({ title: "كارت صنف", back: true, actions: shareBtn }, loadingHero);
     let days = Number(sessionStorage.getItem("item-days") || 365);
     let r;
     try { r = await call("item_card", { p_code: code, p_days: days }, { swr: true }); }
@@ -1354,6 +1755,16 @@
       viewItem(code);
     };
     renderItemAnalysis(document.getElementById("ana"), code);
+    wireShare(null, {
+      title: "مشاركة كارت الصنف",
+      periods: [["90", "3 شهور"], ["365", "سنة"], ["3650", "من الأول"]], period: String(days),
+      levels: [["full", "تفصيلي", "كل حركة في سطر: التاريخ ورقم الفاتورة والعميل أو المورد والسعر"], ["brief", "مختصر", "شهر في سطر: إجمالي الوارد والصادر والرصيد آخر الشهر"]], levelKey: "lv-item",
+      items: [{ label: "كارت الصنف", sub: "الرصيد وحركات الصنف", run: async (fmt, per, lvl) => {
+        let d = v;
+        if (Number(per) !== days) d = (await call("item_card", { p_code: code, p_days: Number(per) }, { swr: true })).data;
+        await exportDoc(itemDoc(d, Number(per), true, lvl), fmt);
+      } }],
+    });
     const moves = v.moves || [];
     const box = document.getElementById("moves");
     const more = document.getElementById("more");
@@ -1404,7 +1815,7 @@
     catch (e) { document.getElementById("rep").innerHTML = errBox(e); return; }
     document.getElementById("rep").innerHTML = reportBody(r, date, true);
     countUp(document.getElementById("rep"));
-    wireShare(() => shareDaily(r.data || {}, date));
+    wireShare((fmt) => shareDaily(r.data || {}, date, fmt), { title: "مشاركة التقرير اليومي" });
   }
 
   function reportBody(r, date, withDay, opts) {
@@ -2433,7 +2844,7 @@
       <div class="muted small center" style="margin:12px 0">آخر تحديث من جهاز الحسابات ${esc(ago(w.last_sync))}</div>`;
     wireCharts(box, "ج");
     countUp(box);
-    wireShare(() => sharePeriod(w, isWeek, label, prevLabel));
+    wireShare((fmt) => sharePeriod(w, isWeek, label, prevLabel, fmt), { title: "مشاركة التقرير" });
     const curDays = (w.daily || []).filter((d) => d.d <= today);
     wireMotion(document.getElementById("mo-" + kind), {
       key: kind + ":" + (isWeek ? end : ym), cur: curDays, prev: w.prev_daily || [],
