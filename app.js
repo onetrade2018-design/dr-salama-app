@@ -751,9 +751,22 @@
     const rr = (X, Y, w, h, r) => { x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); };
     const fit = (t, maxW) => { t = String(t == null ? "" : t); if (x.measureText(t).width <= maxW) return t; while (t.length > 1 && x.measureText(t + "…").width > maxW) t = t.slice(0, -1); return t + "…"; };
     const txt = (t, X, Y, align, color, ltr) => { x.fillStyle = color; x.textAlign = align; x.direction = ltr ? "ltr" : "rtl"; x.fillText(ltr ? "\u2066" + t + "\u2069" : noLig(t), X, Y); x.direction = "rtl"; };
+    // زينة خفيفة تحت: إضاءة ناعمة في الأركان
+    const decor = (c, h) => {
+      const blob = (cx, cy, r, col) => { const g = c.createRadialGradient(cx, cy, 0, cx, cy, r); g.addColorStop(0, col); g.addColorStop(1, "rgba(255,255,255,0)"); c.fillStyle = g; c.beginPath(); c.arc(cx, cy, r, 0, 6.3); c.fill(); };
+      c.save();
+      blob(70, h + 30, 360, "rgba(245,124,0,.26)");
+      blob(320, h + 10, 240, "rgba(90,150,220,.10)");
+      blob(W - 40, h + 20, 200, "rgba(255,176,77,.14)");
+      c.restore();
+    };
     const newPage = (first) => {
       cv = document.createElement("canvas"); cv.width = W; cv.height = H; x = cv.getContext("2d"); x.direction = "rtl";
       x.fillStyle = "#FFFFFF"; x.fillRect(0, 0, W, H);
+      decor(x, H);
+      // خلفية ناعمة: نقط خفيفة
+      x.fillStyle = "rgba(18,52,92,.075)";
+      for (let py = (first ? 230 : 140); py < H - 90; py += 26) for (let px = M + ((py / 26) % 2 ? 13 : 0); px < W - M; px += 26) { x.beginPath(); x.arc(px, py, 1.6, 0, 6.3); x.fill(); }
       const hh = first ? 210 : 120;
       const g = x.createLinearGradient(W, 0, 0, hh); g.addColorStop(0, "#1D4E86"); g.addColorStop(0.55, "#12345C"); g.addColorStop(1, "#0B2140");
       x.fillStyle = g; x.fillRect(0, 0, W, hh);
@@ -775,17 +788,14 @@
     const footer = (i, n) => {
       const c = pages[i].getContext("2d");
       x = c;
-      x.fillStyle = "#E3E9F1"; x.fillRect(M, H - 76, W - 2 * M, 2);
-      const stamp = `${fmtDate(cairoToday())} ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }).format(new Date())}`;
-      font(400, 22); txt(`اتعمل من تطبيق مخزن د/محمد سلامه • ${stamp}`, W - M, H - 38, "right", "#8A97A8");
-      if (n > 1) txt(`صفحة ${i + 1} من ${n}`, M, H - 38, "left", "#8A97A8");
+      if (n > 1) { font(400, 22); txt(`صفحة ${i + 1} من ${n}`, W / 2, H - 38, "center", "#8A97A8"); }
     };
     newPage(true);
     // بيانات الطرف والمستند
     const info = doc.info || [];
     if (doc.party || info.length) {
       const ih = 40 + (doc.party ? 92 : 0) + Math.ceil(info.length / 2) * 50;
-      x.fillStyle = "#F4F7FB"; rr(M, y, W - 2 * M, ih, 22); x.fill();
+      x.fillStyle = "rgba(236,241,248,.92)"; rr(M, y, W - 2 * M, ih, 22); x.fill();
       let iy = y + 30;
       if (doc.party) {
         font(600, 24); txt(doc.party.label || "", W - M - 32, iy + 18, "right", "#687586");
@@ -803,6 +813,7 @@
     }
     if (doc.hero) {
       const hh = 150;
+      x.fillStyle = "rgba(255,255,255,.94)"; rr(M, y, W - 2 * M, hh, 22); x.fill();
       x.strokeStyle = "#E3E9F1"; x.lineWidth = 2; rr(M, y, W - 2 * M, hh, 22); x.stroke();
       x.fillStyle = "#F57C00"; rr(W - M - 8, y + 30, 8, hh - 60, 4); x.fill();
       font(600, 28); txt(doc.hero.label, W - M - 36, y + 56, "right", "#687586");
@@ -829,7 +840,7 @@
         if (r.sub) {                           // سطر صنف تحت الفاتورة (الكشف التفصيلي)
           const SH = 40;
           if (y + SH > H - 110) { newPage(false); tableHead(); }
-          x.fillStyle = "#FBFCFE"; x.fillRect(M, y, tw, SH);
+          x.fillStyle = "rgba(255,255,255,.9)"; x.fillRect(M, y, tw, SH);
           const [a1, b1] = xs[1] || [M, W - M], a3 = (xs[3] || xs[xs.length - 1])[0];
           font(500, 21);
           const det = String(r.sub.detail || "");
@@ -842,7 +853,7 @@
         }
         zebra++;
         if (y + ROW > H - 110) { newPage(false); tableHead(); }
-        if (r.shade || zebra % 2 === 0) { x.fillStyle = r.shade ? "#FFF4E6" : "#F7F9FC"; x.fillRect(M, y, tw, ROW); }
+        x.fillStyle = r.shade ? "rgba(255,240,222,.95)" : zebra % 2 === 0 ? "rgba(238,243,249,.95)" : "rgba(255,255,255,.92)"; x.fillRect(M, y, tw, ROW);
         cols.forEach((c, i) => {
           const [a, b, w] = xs[i], v = r.cells[i];
           if (v == null || v === "") return;
@@ -862,7 +873,7 @@
       if (y + totalsH > H - 100) newPage(false);
       if ((doc.totals || []).length) {
         const bw = 560, bh = doc.totals.length * 54 + 24;
-        x.fillStyle = "#F4F7FB"; rr(M, y, bw, bh, 18); x.fill();
+        x.fillStyle = "rgba(236,241,248,.95)"; rr(M, y, bw, bh, 18); x.fill();
         doc.totals.forEach(([l, v, o], i) => {
           o = o || {}; const ty = y + 50 + i * 54;
           if (i && o.bold) { x.fillStyle = "#D5DEE9"; x.fillRect(M + 24, ty - 36, bw - 48, 2); }
@@ -873,10 +884,37 @@
       }
       if (doc.note) { font(500, 24); txt(fit(doc.note, W - 2 * M), W - M, y + 30, "right", "#687586"); y += 60; }
     }
+    // بيان حساب العميل/المورد: قبل الفاتورة ← الفاتورة ← بعد الفاتورة
+    if (doc.account) {
+      const a = doc.account, bh = 236;
+      if (y + bh > H - 100) newPage(false);
+      y += 6;
+      x.save(); x.shadowColor = "rgba(11,33,64,.18)"; x.shadowBlur = 24; x.shadowOffsetY = 6;
+      const g2 = x.createLinearGradient(W, y, M, y + bh); g2.addColorStop(0, "#16406F"); g2.addColorStop(1, "#0B2140");
+      x.fillStyle = g2; rr(M, y, W - 2 * M, bh, 26); x.fill(); x.restore();
+      x.fillStyle = "#F57C00"; rr(W - M - 260, y, 200, 6, 3); x.fill();
+      font(700, 30); txt(a.title, W - M - 36, y + 58, "right", "#FFFFFF");
+      font(600, 24); txt(fit(a.name || "", 560), M + 36, y + 58, "left", "#FFA347");
+      const cw3 = (W - 2 * M - 72) / 3, cy = y + 92;
+      a.cells.forEach((c, i) => {
+        const cx2 = W - M - 36 - i * cw3, hi = i === 2;
+        x.fillStyle = hi ? "rgba(255,163,71,.16)" : "rgba(255,255,255,.07)"; rr(cx2 - cw3 + 12, cy, cw3 - 24, 112, 18); x.fill();
+        if (hi) { x.strokeStyle = "rgba(255,163,71,.7)"; x.lineWidth = 2; rr(cx2 - cw3 + 12, cy, cw3 - 24, 112, 18); x.stroke(); }
+        font(600, 23); txt(c.l, cx2 - 30, cy + 38, "right", "rgba(255,255,255,.72)");
+        font(700, hi ? 40 : 36); txt(c.v, cx2 - 30, cy + 88, "right", hi ? "#FFA347" : c.color || "#FFFFFF", true);
+        if (c.tag) { font(600, 21); txt(c.tag, cx2 - cw3 + 36, cy + 88, "left", "rgba(255,255,255,.65)"); }
+        if (i < 2) { font(700, 34); txt("←", cx2 - cw3 + 4, cy + 66, "center", "#FFA347"); }
+      });
+      y += bh + 20;
+      if (a.now) { font(500, 22); txt(a.now, W - M - 8, y + 8, "right", "#687586"); y += 30; }
+    }
     if (doc.short && pages.length === 1) {          // السند: الصفحة على قد المحتوى
-      const nh = Math.min(H, Math.max(640, y + 110));
+      const nh = Math.min(H, Math.max(700, y + 210));
       const c2 = document.createElement("canvas"); c2.width = W; c2.height = nh;
-      c2.getContext("2d").drawImage(pages[0], 0, 0);
+      const cc = c2.getContext("2d");
+      cc.drawImage(pages[0], 0, 0);
+      cc.fillStyle = "#FFFFFF"; cc.fillRect(0, y + 4, W, nh - y - 4);   // تحت المحتوى: نرسم الزينة من جديد على قد الصفحة
+      decor(cc, nh);
       pages[0] = c2; H = nh;
     }
     pages.forEach((_, i) => footer(i, pages.length));
@@ -904,6 +942,32 @@
       totals: showCost ? [["إجمالي الكمية", qty(totQ)], ...(disc ? [["قبل الخصم", money(g)], ["الخصم", money(g - t), { color: "#C62828" }]] : []), [disc ? "الصافي" : "الإجمالي", money(t), { bold: true, color: "#E2580C" }]]
         : [["إجمالي الكمية", qty(totQ), { bold: true }]],
     };
+  }
+  // رصيد العميل/المورد قبل الفاتورة وبعدها (من كشف حسابه)
+  async function invoiceAccount(type, v) {
+    const isSupp = type.startsWith("purchase"), isRet = type.endsWith("return");
+    const res = await call("search_parties", { p_q: v.party_code || v.party, p_limit: 20 });
+    const hit = (res.data || []).find((p) => (isSupp ? p.supplier_code : p.customer_code) === v.party_code);
+    if (!hit) return null;
+    const p = (await call("party_detail", { p_key: hit.key }, { swr: true })).data;
+    const rows = (p.statement || []).filter((m) => String(m.ref || "") === String(v.no) && m.side === (isSupp ? "s" : "c"));
+    const m = rows.find((r) => r.kind === (isRet ? "مرتجع" : "فاتورة")) || rows[0];
+    if (!m) return { key: hit.key, name: p.name, now: p.balance };
+    const delta = (Number(m.debit) || 0) - (Number(m.credit) || 0);
+    return { key: hit.key, name: p.name, before: Number(m.bal) - delta, delta, after: Number(m.bal), now: p.balance, isSupp };
+  }
+  const balWord = (b) => { const i = balInfo(b); return i.cls === "zero" ? { v: "0", tag: "خالص" } : { v: i.text, tag: i.cls === "owe" ? "عليه" : "له" }; };
+  function accountBlock(acc, isSupp) {
+    if (!acc || acc.after == null) return null;
+    const b = balWord(acc.before), a = balWord(acc.after);
+    const blk = {
+      title: isSupp ? "حساب المورد" : "حساب العميل", name: acc.name,
+      cells: [{ l: "قبل الفاتورة", v: b.v, tag: b.tag },
+              { l: acc.delta >= 0 ? "الفاتورة زودت" : "الفاتورة نقصت", v: (acc.delta >= 0 ? "+" : "−") + money(Math.abs(acc.delta)), color: acc.delta >= 0 ? "#FFB4A2" : "#9BE7A6" },
+              { l: "بعد الفاتورة", v: a.v, tag: a.tag }],
+    };
+    if (acc.now != null && Math.abs(Number(acc.now) - acc.after) >= 0.5) { const n = balWord(acc.now); blk.now = `الرصيد النهارده: ${n.v} ${n.tag === "خالص" ? "" : n.tag}`; }
+    return blk;
   }
   function statementDoc(p, period) {
     const all = (p.statement || []).slice().reverse();   // من الأقدم للأحدث
@@ -1095,8 +1159,6 @@
       });
       y += h + GAP;
     });
-    const now = new Date(), stamp = `${fmtDate(cairoToday())} ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }).format(now)}`;
-    font(400, 26); txt(`اتعمل من تطبيق مخزن د/محمد سلامه • ${stamp}`, W / 2, H - 50, "center", "#8A97A8");
     await deliverPages([cv], spec.file || "report", spec.title, spec.fmt || "img");
     return cv;
   }
@@ -1652,8 +1714,25 @@
             </tr>`).join("")}</tbody>
           ${showCost ? `<tfoot>${discRows(v, 2)}<tr><td>${discRows(v, 2) ? "الصافي" : "الإجمالي"}</td><td class="n">${qty((v.lines || []).reduce((a, l) => a + (Number(l.qty) || 0), 0))}</td><td></td><td class="n">${money(v.total)}</td></tr></tfoot>` : ""}
         </table>
-      </div>`;
-    wireShare((fmt) => exportDoc(invoiceDoc(type, v, showCost), fmt), { title: `مشاركة ${INV[type] || "الفاتورة"} ${v.no}` });
+      </div>
+      <div id="invacc"></div>`;
+    let acc = null;
+    const accP = invoiceAccount(type, v).then((a) => (acc = a)).catch(() => null);
+    wireShare(async (fmt) => {
+      await accP;
+      const doc = invoiceDoc(type, v, showCost);
+      doc.account = accountBlock(acc, type.startsWith("purchase"));
+      await exportDoc(doc, fmt);
+    }, { title: `مشاركة ${INV[type] || "الفاتورة"} ${v.no}` });
+    accP.then(() => {
+      const el = document.getElementById("invacc");
+      const blk = accountBlock(acc, type.startsWith("purchase"));
+      if (!el || !blk) return;
+      el.innerHTML = `<div class="hero-card inv-acc">
+        <div class="ia-h"><b>${blk.title}</b><span>${esc(blk.name || "")}</span></div>
+        <div class="ia-row">${blk.cells.map((c, i) => `<div class="ia-c ${i === 2 ? "hi" : ""}"><small>${c.l}</small><b class="num">${esc(c.v)}</b>${c.tag ? `<em>${c.tag}</em>` : ""}</div>${i < 2 ? `<i>←</i>` : ""}`).join("")}</div>
+        ${blk.now ? `<div class="ia-now">${esc(blk.now)}</div>` : ""}</div>`;
+    });
     document.getElementById("openparty").onclick = async () => {
       try {
         const res = await call("search_parties", { p_q: v.party_code || v.party, p_limit: 20 });

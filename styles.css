@@ -739,3 +739,17 @@ button.mv:active { background: var(--blue-soft); }
 .sh-btns .btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; }
 .sh-btns .btn svg { width: 22px; height: 22px; }
 .rc-amt { font-size: 34px; font-weight: 800; text-align: center; margin: 4px 0 12px; }
+/* بيان الحساب تحت الفاتورة */
+.inv-acc { padding: 14px 14px 12px; }
+.inv-acc .ia-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.inv-acc .ia-h b { font-size: 16px; }
+.inv-acc .ia-h span { color: var(--orange-hi); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.inv-acc .ia-row { display: flex; align-items: center; gap: 4px; }
+.inv-acc .ia-row > i { color: var(--orange-hi); font-style: normal; font-weight: 700; }
+.inv-acc .ia-c { flex: 1; min-width: 0; background: rgba(255,255,255,.08); border-radius: 12px; padding: 8px 8px; text-align: center; }
+.inv-acc .ia-c.hi { background: rgba(255,163,71,.16); box-shadow: inset 0 0 0 1.5px rgba(255,163,71,.6); }
+.inv-acc .ia-c small { display: block; font-size: 11.5px; color: rgba(255,255,255,.72); }
+.inv-acc .ia-c b { display: block; font-size: 16px; margin-top: 2px; }
+.inv-acc .ia-c.hi b { color: var(--orange-hi); font-size: 17px; }
+.inv-acc .ia-c em { font-style: normal; font-size: 11px; color: rgba(255,255,255,.65); }
+.inv-acc .ia-now { margin-top: 8px; font-size: 12px; color: rgba(255,255,255,.7); }
