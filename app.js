@@ -238,6 +238,25 @@
       setTimeout(() => window.scrollTo(0, y), 60);
     }, 200);
   }
+  // أول ما بيانات جديدة توصل من جهاز الحسابات: الشاشة المفتوحة بتتحدث لوحدها (من غير ما حد يسحب لتحت)
+  let dataAt = null;
+  async function pollData() {
+    if (document.hidden || !navigator.onLine || !state.me) return;
+    try {
+      const { data, error } = await sb.rpc("app_sync_status");
+      if (error || !data) return;
+      markOnline();
+      const at = data.data_at || data.last_sync;
+      if (dataAt && at && at !== dataAt) {
+        state.staleBefore = Date.now();
+        const ae = document.activeElement, typing = ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName);
+        if (!typing && !document.getElementById("sheet") && !/^#\/(settings|accounting|audit|users|user|me)/.test(location.hash)) scheduleRerender();
+      }
+      dataAt = at;
+    } catch (e) { /* */ }
+  }
+  setInterval(pollData, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollData(); });
   function refreshInBackground(fn, args, key, cached) {
     if (inflight.has(key)) return;
     inflight.add(key);
@@ -257,7 +276,7 @@
     if (opts.swr && !state.force) {
       const c = await cacheGet(key);
       if (c) {
-        if (Date.now() - c.t > SWR_FRESH_MS) refreshInBackground(fn, args, key, c);
+        if (Date.now() - c.t > SWR_FRESH_MS || c.t < (state.staleBefore || 0)) refreshInBackground(fn, args, key, c);
         return { data: c.v, stale: false, cached: true, at: c.t };
       }
     }
@@ -876,6 +895,13 @@
         x.fillStyle = "rgba(236,241,248,.95)"; rr(M, y, bw, bh, 18); x.fill();
         doc.totals.forEach(([l, v, o], i) => {
           o = o || {}; const ty = y + 50 + i * 54;
+          if (o.head) {                                   // عنوان جزء (حساب العميل)
+            x.fillStyle = "#C9D4E3"; x.fillRect(M + 24, ty - 40, bw - 48, 2);
+            x.fillStyle = "#F57C00"; rr(M + bw - 34, ty - 22, 6, 26, 3); x.fill();
+            font(700, 27); txt(l, M + bw - 46, ty, "right", "#0B2140");
+            if (v) { font(600, 22); txt(fit(v, bw - 260), M + 28, ty, "left", "#F57C00"); }
+            return;
+          }
           if (i && o.bold) { x.fillStyle = "#D5DEE9"; x.fillRect(M + 24, ty - 36, bw - 48, 2); }
           font(o.bold ? 700 : 600, o.bold ? 28 : 25); txt(l, M + bw - 28, ty, "right", o.bold ? "#0B2140" : "#687586");
           font(700, o.bold ? 32 : 27); txt(v, M + 28, ty, "left", o.color || "#1F2A37", true);
@@ -883,30 +909,6 @@
         y += bh + 24;
       }
       if (doc.note) { font(500, 24); txt(fit(doc.note, W - 2 * M), W - M, y + 30, "right", "#687586"); y += 60; }
-    }
-    // بيان حساب العميل/المورد: قبل الفاتورة ← الفاتورة ← بعد الفاتورة
-    if (doc.account) {
-      const a = doc.account, bh = 236;
-      if (y + bh > H - 100) newPage(false);
-      y += 6;
-      x.save(); x.shadowColor = "rgba(11,33,64,.18)"; x.shadowBlur = 24; x.shadowOffsetY = 6;
-      const g2 = x.createLinearGradient(W, y, M, y + bh); g2.addColorStop(0, "#16406F"); g2.addColorStop(1, "#0B2140");
-      x.fillStyle = g2; rr(M, y, W - 2 * M, bh, 26); x.fill(); x.restore();
-      x.fillStyle = "#F57C00"; rr(W - M - 260, y, 200, 6, 3); x.fill();
-      font(700, 30); txt(a.title, W - M - 36, y + 58, "right", "#FFFFFF");
-      font(600, 24); txt(fit(a.name || "", 560), M + 36, y + 58, "left", "#FFA347");
-      const cw3 = (W - 2 * M - 72) / 3, cy = y + 92;
-      a.cells.forEach((c, i) => {
-        const cx2 = W - M - 36 - i * cw3, hi = i === 2;
-        x.fillStyle = hi ? "rgba(255,163,71,.16)" : "rgba(255,255,255,.07)"; rr(cx2 - cw3 + 12, cy, cw3 - 24, 112, 18); x.fill();
-        if (hi) { x.strokeStyle = "rgba(255,163,71,.7)"; x.lineWidth = 2; rr(cx2 - cw3 + 12, cy, cw3 - 24, 112, 18); x.stroke(); }
-        font(600, 23); txt(c.l, cx2 - 30, cy + 38, "right", "rgba(255,255,255,.72)");
-        font(700, hi ? 40 : 36); txt(c.v, cx2 - 30, cy + 88, "right", hi ? "#FFA347" : c.color || "#FFFFFF", true);
-        if (c.tag) { font(600, 21); txt(c.tag, cx2 - cw3 + 36, cy + 88, "left", "rgba(255,255,255,.65)"); }
-        if (i < 2) { font(700, 34); txt("←", cx2 - cw3 + 4, cy + 66, "center", "#FFA347"); }
-      });
-      y += bh + 20;
-      if (a.now) { font(500, 22); txt(a.now, W - M - 8, y + 8, "right", "#687586"); y += 30; }
     }
     if (doc.short && pages.length === 1) {          // السند: الصفحة على قد المحتوى
       const nh = Math.min(H, Math.max(700, y + 210));
@@ -944,12 +946,12 @@
     };
   }
   // رصيد العميل/المورد قبل الفاتورة وبعدها (من كشف حسابه)
-  async function invoiceAccount(type, v) {
+  async function invoiceAccount(type, v, fresh) {
     const isSupp = type.startsWith("purchase"), isRet = type.endsWith("return");
     const res = await call("search_parties", { p_q: v.party_code || v.party, p_limit: 20 });
     const hit = (res.data || []).find((p) => (isSupp ? p.supplier_code : p.customer_code) === v.party_code);
     if (!hit) return null;
-    const p = (await call("party_detail", { p_key: hit.key }, { swr: true })).data;
+    const p = (await call("party_detail", { p_key: hit.key }, fresh ? {} : { swr: true })).data;
     const rows = (p.statement || []).filter((m) => String(m.ref || "") === String(v.no) && m.side === (isSupp ? "s" : "c"));
     const m = rows.find((r) => r.kind === (isRet ? "مرتجع" : "فاتورة")) || rows[0];
     if (!m) return { key: hit.key, name: p.name, now: p.balance };
@@ -957,17 +959,15 @@
     return { key: hit.key, name: p.name, before: Number(m.bal) - delta, delta, after: Number(m.bal), now: p.balance, isSupp };
   }
   const balWord = (b) => { const i = balInfo(b); return i.cls === "zero" ? { v: "0", tag: "خالص" } : { v: i.text, tag: i.cls === "owe" ? "عليه" : "له" }; };
-  function accountBlock(acc, isSupp) {
-    if (!acc || acc.after == null) return null;
-    const b = balWord(acc.before), a = balWord(acc.after);
-    const blk = {
-      title: isSupp ? "حساب المورد" : "حساب العميل", name: acc.name,
-      cells: [{ l: "قبل الفاتورة", v: b.v, tag: b.tag },
-              { l: acc.delta >= 0 ? "الفاتورة زودت" : "الفاتورة نقصت", v: (acc.delta >= 0 ? "+" : "−") + money(Math.abs(acc.delta)), color: acc.delta >= 0 ? "#FFB4A2" : "#9BE7A6" },
-              { l: "بعد الفاتورة", v: a.v, tag: a.tag }],
-    };
-    if (acc.now != null && Math.abs(Number(acc.now) - acc.after) >= 0.5) { const n = balWord(acc.now); blk.now = `الرصيد النهارده: ${n.v} ${n.tag === "خالص" ? "" : n.tag}`; }
-    return blk;
+  // سطور حساب العميل تحت «الصافي»: قبل الفاتورة / بعد الفاتورة / الرصيد حالياً (وقت الطباعة)
+  function accountRows(acc, isSupp) {
+    if (!acc || acc.after == null) return [];
+    const w = (b) => { const i = balWord(b); return i.tag === "خالص" ? "خالص" : `${i.v} ${i.tag}`; };
+    const col = (b) => (Number(b) > 0.5 ? "#E2580C" : Number(b) < -0.5 ? "#1E7FD8" : "#2E7D32");
+    return [[isSupp ? "حساب المورد" : "حساب العميل", "", { head: true }],
+            ["قبل الفاتورة", w(acc.before)],
+            ["بعد الفاتورة", w(acc.after)],
+            ["الرصيد حالياً", w(acc.now), { bold: true, color: col(acc.now) }]];
   }
   function statementDoc(p, period) {
     const all = (p.statement || []).slice().reverse();   // من الأقدم للأحدث
@@ -1716,23 +1716,20 @@
         </table>
       </div>
       <div id="invacc"></div>`;
-    let acc = null;
-    const accP = invoiceAccount(type, v).then((a) => (acc = a)).catch(() => null);
+    const isSuppInv = type.startsWith("purchase");
     wireShare(async (fmt) => {
-      await accP;
+      let acc = null;
+      try { acc = await invoiceAccount(type, v, true); } catch (e) { /* */ }   // الرصيد وقت الطباعة
       const doc = invoiceDoc(type, v, showCost);
-      doc.account = accountBlock(acc, type.startsWith("purchase"));
+      if (showCost) doc.totals = doc.totals.concat(accountRows(acc, isSuppInv));
       await exportDoc(doc, fmt);
     }, { title: `مشاركة ${INV[type] || "الفاتورة"} ${v.no}` });
-    accP.then(() => {
-      const el = document.getElementById("invacc");
-      const blk = accountBlock(acc, type.startsWith("purchase"));
-      if (!el || !blk) return;
-      el.innerHTML = `<div class="hero-card inv-acc">
-        <div class="ia-h"><b>${blk.title}</b><span>${esc(blk.name || "")}</span></div>
-        <div class="ia-row">${blk.cells.map((c, i) => `<div class="ia-c ${i === 2 ? "hi" : ""}"><small>${c.l}</small><b class="num">${esc(c.v)}</b>${c.tag ? `<em>${c.tag}</em>` : ""}</div>${i < 2 ? `<i>←</i>` : ""}`).join("")}</div>
-        ${blk.now ? `<div class="ia-now">${esc(blk.now)}</div>` : ""}</div>`;
-    });
+    invoiceAccount(type, v).then((acc) => {
+      const el = document.getElementById("invacc"), rows = accountRows(acc, isSuppInv);
+      if (!el || !rows.length) return;
+      el.innerHTML = `<div class="card inv-acc2"><div class="ia2-h">${rows[0][0]}</div><div class="kvs">${rows.slice(1).map(([l, val, o]) =>
+        `<div class="kv${o && o.bold ? " strong" : ""}"><span>${l}</span><b class="num" ${o && o.color ? `style="color:${o.color}"` : ""}>${esc(val)}</b></div>`).join("")}</div></div>`;
+    }).catch(() => {});
     document.getElementById("openparty").onclick = async () => {
       try {
         const res = await call("search_parties", { p_q: v.party_code || v.party, p_limit: 20 });
