@@ -229,15 +229,41 @@
   // swr: لو البيانات محفوظة على الموبايل بنعرضها فوراً، ونجيب الجديد في الخلفية ونحدّث الشاشة لو اتغير حاجة
   const SWR_FRESH_MS = 20000;
   const inflight = new Set();
-  let rerenderT = null;
+  let rerenderT = null, lastTouch = 0;
+  ["touchstart", "touchmove", "pointerdown", "wheel", "keydown", "scroll"].forEach((ev) => window.addEventListener(ev, () => (lastTouch = Date.now()), { passive: true }));
+  const userBusy = () => {
+    const ae = document.activeElement;
+    return Date.now() - lastTouch < 2500 || !!document.getElementById("sheet") || (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName));
+  };
+  function rerenderNow() {
+    hideUpdatePill();
+    const y = window.scrollY;
+    route(true);
+    setTimeout(() => window.scrollTo(0, y), 60);
+  }
+  // تحديث الشاشة لما بيانات جديدة توصل: مش وإنت بتلمس/بتمرر (بيستنى لحد ما تقف)،
+  // ولو إنت نازل تحت في القايمة بيظهر زرار صغير «فيه بيانات جديدة» بدل ما الشاشة تتهز
   function scheduleRerender() {
     clearTimeout(rerenderT);
-    rerenderT = setTimeout(() => {
-      const y = window.scrollY;
-      route(true);
-      setTimeout(() => window.scrollTo(0, y), 60);
-    }, 200);
+    const tryNow = () => {
+      if (document.hidden) { rerenderT = setTimeout(tryNow, 2000); return; }
+      if (userBusy()) { rerenderT = setTimeout(tryNow, 1500); return; }
+      if (window.scrollY > 280) { showUpdatePill(); return; }
+      rerenderNow();
+    };
+    rerenderT = setTimeout(tryNow, 300);
   }
+  function showUpdatePill() {
+    if (document.getElementById("upd-pill")) return;
+    const b = document.createElement("button");
+    b.id = "upd-pill"; b.className = "upd-pill"; b.type = "button";
+    b.textContent = "↻ فيه بيانات جديدة";
+    b.onclick = rerenderNow;
+    document.body.appendChild(b);
+  }
+  function hideUpdatePill() { const b = document.getElementById("upd-pill"); if (b) b.remove(); }
+  // المفاتيح اللي الشاشة الحالية بتعرضها (عشان نحدّثها هي بس لما يجي جديد)
+  const screenKeys = new Map();
   // أول ما بيانات جديدة توصل من جهاز الحسابات: الشاشة المفتوحة بتتحدث لوحدها (من غير ما حد يسحب لتحت)
   let dataAt = null;
   async function pollData() {
@@ -249,13 +275,18 @@
       const at = data.data_at || data.last_sync;
       if (dataAt && at && at !== dataAt) {
         state.staleBefore = Date.now();
-        const ae = document.activeElement, typing = ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName);
-        if (!typing && !document.getElementById("sheet") && !/^#\/(settings|accounting|audit|users|user|me)/.test(location.hash)) scheduleRerender();
+        // نجيب الجديد للي ظاهر على الشاشة بس، والشاشة بتتحدث لو حاجة فيه اتغيرت فعلاً
+        if (!/^#\/(settings|accounting|audit|users|user|me)/.test(location.hash)) {
+          for (const [key, q] of screenKeys) {
+            const c = await cacheGet(key);
+            if (c) refreshInBackground(q.fn, q.args, key, c);
+          }
+        }
       }
       dataAt = at;
     } catch (e) { /* */ }
   }
-  setInterval(pollData, 5000);
+  setInterval(pollData, 15000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollData(); });
   function refreshInBackground(fn, args, key, cached) {
     if (inflight.has(key)) return;
@@ -273,6 +304,7 @@
 
   async function call(fn, args = {}, opts = {}) {
     const key = fn + ":" + JSON.stringify(args);
+    if (opts.swr) screenKeys.set(key, { fn, args });
     if (opts.swr && !state.force) {
       const c = await cacheGet(key);
       if (c) {
@@ -359,10 +391,8 @@
       ["elite_customers", { p_limit: 300 }], ["recent_pushes", { p_limit: 12 }],
       ["customer_analysis", { p_filter: "overdue", p_q: "", p_limit: 1 }], ["customer_analysis", { p_filter: "stopped", p_q: "", p_limit: 100 }],
       ["stock_analysis", { p_status: "attention", p_q: "", p_limit: 1 }]);
-    ["attention", "out", "below_safety", "reorder", "over", "dead", "negative", "fast", "slow", "all"]
-      .forEach((f) => L.push(["stock_analysis", { p_status: f, p_q: "", p_limit: 300 }]));
-    ["overdue", "late", "stopped", "seasonal", "A", "B", "C", "all"]
-      .forEach((f) => L.push(["customer_analysis", { p_filter: f, p_q: "", p_limit: 300 }]));
+    // أول تاب بس في تحليل المخزن والعملاء (التابات التانية بتتحفظ أول ما تفتحها)
+    L.push(["stock_analysis", { p_status: "attention", p_q: "", p_limit: 300 }], ["customer_analysis", { p_filter: "overdue", p_q: "", p_limit: 300 }]);
     if (isAdmin()) L.push(["acc_overview", {}]);
     return L;
   }
@@ -375,7 +405,12 @@
   //   * القوايم والتقارير: كل 10 دقايق
   //   * فهرس البحث: كل 30 دقيقة
   //   * كشوف الحساب وكروت الأصناف: على دفعات، وبيكمل من مكان ما وقف لو التطبيق اتقفل أو النت قطع
-  const OFF_LISTS_MS = 10 * 60 * 1000, OFF_INDEX_MS = 30 * 60 * 1000, OFF_ROUND_MS = 2 * 3600 * 1000;
+  const OFF_LISTS_MS = 30 * 60 * 1000, OFF_INDEX_MS = 2 * 3600 * 1000, OFF_ROUND_MS = 6 * 3600 * 1000;
+  // بنحفظ وقت ما الموبايل فاضي: لو إنت بتلمس الشاشة بنستنى، وبنسيب الموبايل يرتاح بين كل دفعة والتانية
+  const waitIdle = async () => {
+    for (let i = 0; i < 20 && userBusy(); i++) await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout: 2000 }) : setTimeout(r, 300)));
+  };
   function offCur() { try { return JSON.parse(localStorage.getItem("off-cur") || "null"); } catch (e) { return null; } }
   function offCurSave(c) { try { if (c) localStorage.setItem("off-cur", JSON.stringify(c)); else localStorage.removeItem("off-cur"); } catch (e) { /* */ } }
   function whenTxt(ts) {
@@ -402,12 +437,13 @@
         const worker = async () => {
           while (i < lists.length) {
             const [fn, args] = lists[i++];
+            await waitIdle();
             try { cachePut(fn + ":" + JSON.stringify(args), await rpcRaw(fn, args)); }
             catch (e) { if (isNetErr(e)) throw e; }
             off.done++; renderOffStatus();
           }
         };
-        await Promise.all([worker(), worker(), worker()]);
+        await Promise.all([worker(), worker()]);
         info.lists = Date.now(); markOnline(); offSave(info);
       }
       // 2) فهرس البحث
@@ -421,9 +457,11 @@
       // 3) كشوف الحساب وكروت الأصناف (بتكمل من مكان ما وقفت)
       if (isBoss()) {
         let cur = offCur();
-        if (!cur && (force || !info.full || now - info.full > OFF_ROUND_MS)) cur = { kind: "parties", offset: 0, size: 12, p: 0, i: 0 };
+        const saver = navigator.connection && (navigator.connection.saveData || /(^|-)2g$/.test(navigator.connection.effectiveType || ""));
+        if (!cur && !saver && (force || !info.full || now - info.full > OFF_ROUND_MS)) cur = { kind: "parties", offset: 0, size: 12, p: 0, i: 0 };
         while (cur) {
           if (!navigator.onLine || document.hidden && !force) throw new Error("offline");
+          if (!force) await waitIdle();
           Object.assign(off, { phase: cur.kind, done: cur.offset, total: cur.kind === "parties" ? info.np || 0 : 0 });
           renderOffStatus();
           let batch;
@@ -473,7 +511,7 @@
     if (offCur() || !info.lists || now - info.lists > OFF_LISTS_MS || !info.index || now - info.index > OFF_INDEX_MS
         || !info.full || now - info.full > OFF_ROUND_MS) offlinePack(false);
   }
-  setInterval(maybeOfflinePack, 3 * 60 * 1000);
+  setInterval(maybeOfflinePack, 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(maybeOfflinePack, 1500); });
   function renderOffStatus() {
     const el = document.getElementById("offline");
@@ -2658,7 +2696,8 @@
       needle.style.transform = `rotate(${(clamp(v, -50, 50) / 50 * 90).toFixed(2)}deg)`;
       const lv = lvForce != null ? lvForce : lvOf(v);
       zonesEl.forEach((z) => z.classList.toggle("on", z.dataset.z === String(lv)));
-      bigNum.textContent = signPct(num != null ? num : v);
+      const txt = signPct(num != null ? num : v);
+      if (bigNum.textContent !== txt) bigNum.textContent = txt;
       return lv;
     };
     const dayEl = el.querySelector("[data-day]"), verdictEl = el.querySelector("[data-verdict]");
@@ -2717,15 +2756,22 @@
       if (R.pdot) { R.pdot.setAttribute("cx", R.xAt(fp).toFixed(1)); R.pdot.setAttribute("cy", R.yAt(vp).toFixed(1)); }
       R.phl.setAttribute("x1", x.toFixed(1)); R.phl.setAttribute("x2", x.toFixed(1));
       const done = t >= 1;
-      R.phl.style.opacity = done || t <= 0 ? 0 : 1;
+      const pho = done || t <= 0 ? 0 : 1;
+      if (R.lastPho !== pho) { R.lastPho = pho; R.phl.style.opacity = pho; }
       const i = Math.min(Math.round(f), n - 1), c = cur[i];
-      R.ph.textContent = c ? shortDate(c.d) : "";
-      const hw = (R.ph.offsetWidth || 60) / 2;          // العلامة ماتطلعش برة الرسم
-      R.ph.style.left = clamp(x, hw, R.W - hw).toFixed(1) + "px";
-      R.ph.style.opacity = done || t <= 0 ? 0 : 1;
-      R.vCur.textContent = money(done ? R.ct : vc);
-      R.vPrev.textContent = money(done ? R.pt : vp);
-      R.plot.classList.toggle("live", !done && t > 0);
+      if (i !== R.lastI) {                              // التاريخ بيتغير مرة كل يوم بس (مش كل صورة)
+        R.lastI = i;
+        R.ph.textContent = c ? shortDate(c.d) : "";
+        R.hw = (R.ph.offsetWidth || 60) / 2;            // العلامة ماتطلعش برة الرسم
+      }
+      R.ph.style.left = clamp(x, R.hw || 30, R.W - (R.hw || 30)).toFixed(1) + "px";
+      const op = done || t <= 0 ? 0 : 1;
+      if (R.lastOp !== op) { R.lastOp = op; R.ph.style.opacity = op; }
+      const sc = money(done ? R.ct : vc), sp = money(done ? R.pt : vp);
+      if (sc !== R.lastSc) { R.lastSc = sc; R.vCur.textContent = sc; }
+      if (sp !== R.lastSp) { R.lastSp = sp; R.vPrev.textContent = sp; }
+      const live = !done && t > 0;
+      if (R.lastLive !== live) { R.lastLive = live; R.plot.classList.toggle("live", live); }
       return { f, vc, vp };
     }
     function chip(R, show) {
@@ -2766,6 +2812,7 @@
     }
     let raf = 0;
     function reset() {
+      rows.forEach((R) => { R.lastI = R.lastSc = R.lastSp = R.lastOp = R.lastPho = R.lastLive = undefined; });
       rows.forEach((R) => { draw(R, 0); chip(R, false); });
       setVerdict("جاري المقارنة", ""); verdictEl.classList.remove("in");
       emoEl.classList.remove("on"); heroEl.classList.remove("shine"); const fx = heroEl.querySelector("[data-fx]"); if (fx) fx.innerHTML = "";
@@ -2780,9 +2827,12 @@
       if (!elapsed) motionPlayed[o.key] = Date.now();
       reset();
       const t0 = performance.now() - elapsed;
-      let fin = false;
+      let fin = false, lastDraw = 0, lastDay = -1;
       const step = (now) => {
         if (!document.body.contains(el)) return;
+        // 30 صورة في الثانية كفاية للحركة البطيئة دي (نص الشغل على الموبايل)
+        if (now - lastDraw < 30) { raf = requestAnimationFrame(step); return; }
+        lastDraw = now;
         let all = true, lead = null, sumP = 0, cntP = 0;
         rows.forEach((R, idx) => {
           const t = (now - t0 - idx * STAGGER) / DUR;
@@ -2795,7 +2845,7 @@
         if (cntP) setGauge(gv + (sumP / cntP - gv) * 0.05);
         if (lead) {
           const i = Math.min(Math.round(lead.f), n - 1), c = cur[i];
-          dayEl.innerHTML = `<div class="mo-m"><span>${c ? esc(WEEKDAY(c.d) + " " + shortDate(c.d)) : ""}</span><b class="num">${i + 1}/${n}</b></div>`;
+          if (i !== lastDay) { lastDay = i; dayEl.innerHTML = `<div class="mo-m"><span>${c ? esc(WEEKDAY(c.d) + " " + shortDate(c.d)) : ""}</span><b class="num">${i + 1}/${n}</b></div>`; }
         }
         if (all) { if (!fin) { fin = true; finale(true); } return; }
         raf = requestAnimationFrame(step);
@@ -3646,6 +3696,8 @@
   function route(keepScroll) {
     if (!state.me) return;
     const h = location.hash || "#/";
+    screenKeys.clear();
+    hideUpdatePill();
     for (const [re, fn] of routes) {
       const m = h.match(re);
       if (m) {

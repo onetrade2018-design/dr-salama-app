@@ -384,7 +384,7 @@ a.stat-box { color: inherit; display: block; }
 .g-tick { stroke: rgba(255,255,255,.28); stroke-width: 1.2; }
 .g-tick.major { stroke: rgba(255,255,255,.55); stroke-width: 1.8; }
 .g-lbl { fill: rgba(255,255,255,.5); font-size: 10px; font-weight: 600; font-family: inherit; }
-.g-needle path { fill: #fff; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+.g-needle path { fill: #fff; }
 .g-hub { fill: #fff; } .g-hub-in { fill: #12345C; }
 .mo-gread { text-align: center; margin-top: 2px; font-size: 22px; font-weight: 800; color: #fff; letter-spacing: -.3px; transition: color .5s; }
 .mo-ico { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: currentColor; }
@@ -743,3 +743,14 @@ button.mv:active { background: var(--blue-soft); }
 .inv-acc2 .ia2-h { font-weight: 700; display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .inv-acc2 .ia2-h::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: #F57C00; }
 .inv-acc2 .kv.strong > span { color: var(--ink); font-weight: 700; }
+
+/* ===== v3.1 خفة على الموبايل ===== */
+/* الصفوف اللي برا الشاشة ما بتترسمش لحد ما توصلها */
+.list > .list-item, .list > .mv, #stmt > .mv, #moves > .mv { content-visibility: auto; contain-intrinsic-size: auto 66px; }
+.upd-pill { position: fixed; top: calc(64px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 40;
+  background: #0B2140; color: #fff; border: 1px solid rgba(255,163,71,.6); border-radius: 999px; padding: 8px 16px; font: inherit; font-size: 13.5px; font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0,0,0,.25); cursor: pointer; }
+/* الرسم المتحرك: المؤشر والخط في طبقة لوحدهم عشان الكارت كله ما يترسمش من جديد كل صورة */
+.g-needle { will-change: transform; }
+.mo-plot svg { will-change: transform; transform: translateZ(0); }
+.mo-plot.live .mo-halo { animation-iteration-count: 3; }
